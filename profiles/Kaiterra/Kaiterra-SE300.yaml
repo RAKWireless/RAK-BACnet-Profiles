@@ -513,10 +513,10 @@ lorawan:
   macVersion: LORAWAN_1_0_4
   regionalParametersRevision: A
   supportClassB: false
-  supportClassC: true
+  supportClassC: false
   supportOTAA: true
 
 model: Kaiterra-SE-300
-profileVersion: 1.6.2
-vendor: Kaiterra
-name: Kaiterra Sensedge Go SE300
+profileVersion: 1.6.3
+vendor: Sensedge
+name: Sensedge Go SE300

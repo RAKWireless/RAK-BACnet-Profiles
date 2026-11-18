@@ -1,0 +1,326 @@
+codec: |
+  var UPLINK_FPORT = 1;
+  var TYPE_HUB_VOLTAGE = 0xBB;
+  var TYPE_SDI12_IDENTIFICATION = 0xF9;
+  var TYPE_SDI12_MEASUREMENT = 0xF2;
+
+  // Growlink Terralink reports model "GL01" and answers aD0! with three values:
+  // relative permittivity, bulk EC dS/m, temperature degC. The probe does not
+  // report volumetric water content over SDI-12; that figure is derived from
+  // permittivity with a substrate-specific curve, which belongs to the consuming
+  // system rather than this Profile. A record with any other value count belongs
+  // to a different sensor model and is rejected so that a mismatched Profile
+  // fails closed instead of reporting misaligned readings.
+  var SDI12_VALUE_COUNT = 3;
+
+  // Sensor N is the Nth 0xF9 identification record and the Nth 0xF2 measurement
+  // record in payload order. The leading SDI-12 address character is
+  // field-configurable and is never used to select a channel. Identification
+  // records appear only in the join uplink; periodic uplinks carry measurement
+  // and hub-voltage records alone.
+  var SENSOR_POINTS = [
+    {
+      serialName: "Sensor 1 Serial Number", serialChannel: 1,
+      permittivityName: "Sensor 1 Relative Permittivity", permittivityChannel: 2,
+      bulkEcName: "Sensor 1 Bulk Electrical Conductivity", bulkEcChannel: 3,
+      temperatureName: "Sensor 1 Temperature", temperatureChannel: 4,
+      statusName: "Sensor 1 Status", statusChannel: 10
+    },
+    {
+      serialName: "Sensor 2 Serial Number", serialChannel: 5,
+      permittivityName: "Sensor 2 Relative Permittivity", permittivityChannel: 6,
+      bulkEcName: "Sensor 2 Bulk Electrical Conductivity", bulkEcChannel: 7,
+      temperatureName: "Sensor 2 Temperature", temperatureChannel: 8,
+      statusName: "Sensor 2 Status", statusChannel: 11
+    }
+  ];
+
+  // SDI-12 aI! response layout: a(1) ll(2) cccccccc(8) mmmmmm(6) vvv(3) followed
+  // by the serial number, so the serial starts at offset 20.
+  var SDI12_SERIAL_OFFSET = 20;
+  // Consumers render OctetString values through a hexadecimal conversion that
+  // requires an integer, so the serial is emitted as a number rather than text.
+  // 13 digits is the SDI-12 maximum and stays within exact integer range.
+  var SDI12_SERIAL_MAX_DIGITS = 13;
+
+  // BACnet analog objects always carry a value, so an offline slot is reported
+  // with a sentinel outside every measured range: permittivity spans 1 to 81,
+  // bulk EC spans 0 to 23 dS/m and temperature spans -40 to 80 degC.
+  var SENSOR_OFFLINE_VALUE = -9999;
+
+  function isByteArray(data) {
+    if (!Array.isArray(data)) return false;
+    if (data.length < 1 || data.length > 255) return false;
+    for (var index = 0; index < data.length; index += 1) {
+      var value = data[index];
+      if (!Number.isInteger(value) || value < 0 || value > 255) return false;
+    }
+    return true;
+  }
+
+  function readRecordText(data, start, end) {
+    var text = "";
+    for (var offset = 0; offset < 256; offset += 1) {
+      var index = start + offset;
+      if (index >= end) break;
+      var value = data[index];
+      if (value === 0x0D || value === 0x0A) continue;
+      if (value < 0x20 || value > 0x7E) return null;
+      text += String.fromCharCode(value);
+    }
+    return text;
+  }
+
+  function parseSerialNumber(text) {
+    var value = 0;
+    var digits = 0;
+    var index = 0;
+    var code = 0;
+    for (index = 0; index < 256; index += 1) {
+      if (index >= text.length) break;
+      if (index < SDI12_SERIAL_OFFSET) continue;
+      code = text.charCodeAt(index);
+      if (code < 0x30 || code > 0x39) return null;
+      digits += 1;
+      if (digits > SDI12_SERIAL_MAX_DIGITS) return null;
+      value = value * 10 + (code - 0x30);
+    }
+    if (digits === 0) return null;
+    return value;
+  }
+
+  // SDI-12 measurement responses are "<address><sign><digits>..." where every
+  // value carries its own leading + or - sign.
+  function splitSignedTokens(text) {
+    var tokens = [];
+    var token = "";
+    var digits = 0;
+    var dots = 0;
+    var index = 0;
+    var character = "";
+    for (index = 1; index < 256; index += 1) {
+      if (index >= text.length) break;
+      character = text.charAt(index);
+      if (character === "+" || character === "-") {
+        if (token.length > 0 && digits === 0) return null;
+        if (token.length > 0) tokens.push(token);
+        token = character;
+        digits = 0;
+        dots = 0;
+        continue;
+      }
+      if (token.length === 0) return null;
+      if (character === ".") {
+        dots += 1;
+        if (dots > 1) return null;
+        token += character;
+        continue;
+      }
+      if (character < "0" || character > "9") return null;
+      digits += 1;
+      token += character;
+    }
+    if (token.length === 0 || digits === 0) return null;
+    tokens.push(token);
+    return tokens;
+  }
+
+  function toFiniteNumbers(tokens) {
+    var numbers = [];
+    var index = 0;
+    for (index = 0; index < 256; index += 1) {
+      if (index >= tokens.length) break;
+      var value = parseFloat(tokens[index]);
+      if (!Number.isFinite(value)) return null;
+      numbers.push(value);
+    }
+    return numbers;
+  }
+
+  function parseFrame(data) {
+    var frame = {
+      identifications: [],
+      sensors: [],
+      hubVoltage: 0,
+      hubVoltageCount: 0
+    };
+    var cursor = 0;
+    var step = 0;
+    for (step = 0; step < 256; step += 1) {
+      if (cursor >= data.length) break;
+      if (cursor + 1 >= data.length) return null;
+      var type = data[cursor + 1];
+
+      if (type === TYPE_HUB_VOLTAGE) {
+        // Official RAK Sensor Hub type table: 0xBB carries a fixed 2-byte
+        // big-endian value with 0.01 V per bit.
+        if (cursor + 3 >= data.length) return null;
+        frame.hubVoltageCount += 1;
+        frame.hubVoltage = ((data[cursor + 2] << 8) | data[cursor + 3]) * 0.01;
+        cursor = cursor + 4;
+        continue;
+      }
+
+      if (type !== TYPE_SDI12_IDENTIFICATION && type !== TYPE_SDI12_MEASUREMENT) return null;
+      if (cursor + 2 >= data.length) return null;
+      var declared = data[cursor + 2];
+      if (declared < 2) return null;
+      var end = cursor + 3 + declared;
+      if (end > data.length) return null;
+      var text = readRecordText(data, cursor + 3, end);
+      if (text === null) return null;
+
+      if (type === TYPE_SDI12_IDENTIFICATION) {
+        frame.identifications.push(text);
+        cursor = end;
+        continue;
+      }
+
+      // A slot whose probe does not answer still produces a measurement record,
+      // but the hub fills it with a status word instead of readings, such as
+      // "4+TMO" on timeout. Keeping the slot preserves the position of every
+      // later record, so one dead probe no longer discards the whole uplink.
+      // A record that does hold readings but the wrong number of them comes
+      // from a different sensor model and still rejects the frame.
+      var tokens = splitSignedTokens(text);
+      var numbers = tokens === null ? null : toFiniteNumbers(tokens);
+      if (numbers === null) {
+        frame.sensors.push(null);
+        cursor = end;
+        continue;
+      }
+      if (numbers.length !== SDI12_VALUE_COUNT) return null;
+      frame.sensors.push(numbers);
+      cursor = end;
+    }
+
+    if (cursor !== data.length) return null;
+    if (frame.hubVoltageCount !== 1) return null;
+    if (frame.identifications.length > 2) return null;
+    if (frame.sensors.length < 1 || frame.sensors.length > 2) return null;
+    return frame;
+  }
+
+  function Decode(fPort, data, variables) {
+    if (fPort !== UPLINK_FPORT) return [];
+    if (!isByteArray(data)) return [];
+    var frame = parseFrame(data);
+    if (frame === null) return [];
+
+    var values = [];
+    var sensorIndex = 0;
+    for (sensorIndex = 0; sensorIndex < 2; sensorIndex += 1) {
+      var point = SENSOR_POINTS[sensorIndex];
+      var readings = sensorIndex < frame.sensors.length ? frame.sensors[sensorIndex] : null;
+
+      if (readings === null) {
+        // The slot delivered no readings: either the hub reported a status word
+        // such as "4+TMO" for a probe that did not answer, or the slot is absent
+        // from this uplink. Publish the offline sentinel for the measurements so
+        // the BACnet points stop serving the last good reading, and drive the
+        // status point low. The serial number identifies the installed probe
+        // rather than a measurement, so it is left untouched.
+        values.push({ name: point.permittivityName, channel: point.permittivityChannel, value: SENSOR_OFFLINE_VALUE, unit: "noUnits" });
+        values.push({ name: point.bulkEcName, channel: point.bulkEcChannel, value: SENSOR_OFFLINE_VALUE, unit: "millisiemens" });
+        values.push({ name: point.temperatureName, channel: point.temperatureChannel, value: SENSOR_OFFLINE_VALUE, unit: "degreesCelsius" });
+        values.push({ name: point.statusName, channel: point.statusChannel, value: 0, unit: null });
+        continue;
+      }
+
+      if (sensorIndex < frame.identifications.length) {
+        var serial = parseSerialNumber(frame.identifications[sensorIndex]);
+        if (serial !== null) {
+          values.push({ name: point.serialName, channel: point.serialChannel, value: serial, unit: null });
+        }
+      }
+      values.push({ name: point.permittivityName, channel: point.permittivityChannel, value: readings[0], unit: "noUnits" });
+      values.push({ name: point.bulkEcName, channel: point.bulkEcChannel, value: readings[1], unit: "millisiemens" });
+      values.push({ name: point.temperatureName, channel: point.temperatureChannel, value: readings[2], unit: "degreesCelsius" });
+      values.push({ name: point.statusName, channel: point.statusChannel, value: 1, unit: null });
+    }
+
+    values.push({ name: "Hub Voltage", channel: 9, value: frame.hubVoltage, unit: "volts" });
+    return values;
+  }
+
+  function decodeUplink(input) {
+    if (!input) return { data: [], errors: ["invalid input"] };
+    if (input.fPort !== UPLINK_FPORT) return { data: [], errors: ["unsupported fPort"] };
+    if (!isByteArray(input.bytes)) return { data: [], errors: ["invalid payload"] };
+    if (parseFrame(input.bytes) === null) return { data: [], errors: ["invalid RAK Sensor Hub frame"] };
+    return { data: Decode(input.fPort, input.bytes, input.variables) };
+  }
+datatype:
+  "1":
+    name: Sensor 1 Serial Number
+    type: OctetStringValueObject
+    covIncrement: 0
+    channel: 1
+  "2":
+    name: Sensor 1 Relative Permittivity
+    type: AnalogInputObject
+    units: noUnits
+    covIncrement: 0.1
+    channel: 2
+  "3":
+    name: Sensor 1 Bulk Electrical Conductivity
+    type: AnalogInputObject
+    units: millisiemens
+    covIncrement: 0.01
+    channel: 3
+  "4":
+    name: Sensor 1 Temperature
+    type: AnalogInputObject
+    units: degreesCelsius
+    covIncrement: 0.1
+    channel: 4
+  "5":
+    name: Sensor 2 Serial Number
+    type: OctetStringValueObject
+    covIncrement: 0
+    channel: 5
+  "6":
+    name: Sensor 2 Relative Permittivity
+    type: AnalogInputObject
+    units: noUnits
+    covIncrement: 0.1
+    channel: 6
+  "7":
+    name: Sensor 2 Bulk Electrical Conductivity
+    type: AnalogInputObject
+    units: millisiemens
+    covIncrement: 0.01
+    channel: 7
+  "8":
+    name: Sensor 2 Temperature
+    type: AnalogInputObject
+    units: degreesCelsius
+    covIncrement: 0.1
+    channel: 8
+  "9":
+    name: Hub Voltage
+    type: AnalogInputObject
+    units: volts
+    covIncrement: 0.01
+    channel: 9
+  "10":
+    name: Sensor 1 Status
+    type: BinaryInputObject
+    channel: 10
+  "11":
+    name: Sensor 2 Status
+    type: BinaryInputObject
+    channel: 11
+lorawan:
+  adrAlgorithm: LoRa Only
+  classCDownlinkTimeout: 0
+  macVersion: LORAWAN_1_0_3
+  regionalParametersRevision: A
+  supportClassB: false
+  supportClassC: false
+  supportOTAA: true
+model: RAKwireless-RAK2560-Terralink-GL01
+profileVersion: 1.0.0
+name: RAK2560-Terralink-GL01
+vendor: RAKwireless
+id: 0535611e-5cb7-4bc6-960d-c16fdfecb43b

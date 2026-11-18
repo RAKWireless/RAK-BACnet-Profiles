@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 1,
+  "strict": true,
+  "profile": "RAKwireless-RAK2560-Terralink-GL01",
+  "evidenceLevel": "decoder-derived",
+  "reviewMode": "single-model",
+  "fPortPolicy": {
+    "mode": "fixed",
+    "ports": [1],
+    "citation": "Every RAK2560 Sensor Hub uplink sample supplied for this device arrives on fPort 1."
+  },
+  "sources": [
+    {
+      "type": "customer-data",
+      "reference": "RAK2560 Sensor Hub uplink captures with two Growlink Terralink (model GL01) SDI-12 sensors attached",
+      "citation": "Join uplink carrying two 0xF9 identification records and two 0xF2 measurement records, each measurement record holding exactly three values."
+    },
+    {
+      "type": "vendor-decoder",
+      "reference": "Community ESPHome integration for the Growlink Terralink SDI-12 probe",
+      "citation": "Documents the aD0! index mapping as soil permittivity, bulk EC in dS/m, temperature in degC, and derives volumetric water content from permittivity with a substrate-specific polynomial rather than reading it from the sensor."
+    },
+    {
+      "type": "official-document",
+      "reference": "Growlink Terralink Soil Moisture Sensor specifications",
+      "citation": "Apparent dielectric permittivity range 1-81 from air to water, EC range 0-23 dS/m, temperature range -40 to 80 degC, SDI-12 v1.3."
+    },
+    {
+      "type": "official-document",
+      "reference": "RAK2560 Sensor Hub payload type table",
+      "citation": "Type 187 (0xBB) HUB Voltage occupies 2 bytes with 0.01 V per bit."
+    }
+  ],
+  "robustness": {
+    "checkTruncation": true,
+    "checkUnknownFPort": true,
+    "checkFuzz": true
+  },
+  "testCases": [
+    {
+      "name": "Join uplink with both sensor identifications",
+      "fPort": 1,
+      "input": "25F92331313347524F574C494E4B474C30312020362E31303030303032303032333739310D0A26F212312B312E30322B302E30302B32362E350D0A27F92334313347524F574C494E4B474C30312020362E31303030303032303032343030340D0A28F212342B312E33332B302E30302B32362E310D0A4DBB0000",
+      "description": "Join uplink from a hub with two Terralink GL01 sensors on SDI-12 addresses 1 and 4. The first and second 0xF9 records identify Sensor 1 and Sensor 2 in payload order; the first and second 0xF2 records carry their three-value measurements. Both probes sit in air, so permittivity reads near 1 and bulk EC is 0 dS/m. The trailing 0xBB record reports 0 x 0.01 V.",
+      "expectedOutput": [
+        { "name": "Sensor 1 Serial Number", "channel": 1, "value": 20023791, "unit": null },
+        { "name": "Sensor 1 Relative Permittivity", "channel": 2, "value": 1.02, "unit": "noUnits" },
+        { "name": "Sensor 1 Bulk Electrical Conductivity", "channel": 3, "value": 0, "unit": "millisiemens" },
+        { "name": "Sensor 1 Temperature", "channel": 4, "value": 26.5, "unit": "degreesCelsius" },
+        { "name": "Sensor 1 Status", "channel": 10, "value": 1, "unit": null },
+        { "name": "Sensor 2 Serial Number", "channel": 5, "value": 20024004, "unit": null },
+        { "name": "Sensor 2 Relative Permittivity", "channel": 6, "value": 1.33, "unit": "noUnits" },
+        { "name": "Sensor 2 Bulk Electrical Conductivity", "channel": 7, "value": 0, "unit": "millisiemens" },
+        { "name": "Sensor 2 Temperature", "channel": 8, "value": 26.1, "unit": "degreesCelsius" },
+        { "name": "Sensor 2 Status", "channel": 11, "value": 1, "unit": null },
+        { "name": "Hub Voltage", "channel": 9, "value": 0, "unit": "volts" }
+      ]
+    },
+    {
+      "name": "Periodic uplink without identification records",
+      "fPort": 1,
+      "input": "26F212312B312E30322B302E30302B32362E350D0A28F212342B312E33332B302E30302B32362E310D0A4DBB0000",
+      "description": "Steady-state uplink. The hub emits 0xF9 identification records only in the join uplink, so later packets contain measurement and hub-voltage records alone and the serial-number channels stay absent.",
+      "expectedOutput": [
+        { "name": "Sensor 1 Relative Permittivity", "channel": 2, "value": 1.02, "unit": "noUnits" },
+        { "name": "Sensor 1 Bulk Electrical Conductivity", "channel": 3, "value": 0, "unit": "millisiemens" },
+        { "name": "Sensor 1 Temperature", "channel": 4, "value": 26.5, "unit": "degreesCelsius" },
+        { "name": "Sensor 1 Status", "channel": 10, "value": 1, "unit": null },
+        { "name": "Sensor 2 Relative Permittivity", "channel": 6, "value": 1.33, "unit": "noUnits" },
+        { "name": "Sensor 2 Bulk Electrical Conductivity", "channel": 7, "value": 0, "unit": "millisiemens" },
+        { "name": "Sensor 2 Temperature", "channel": 8, "value": 26.1, "unit": "degreesCelsius" },
+        { "name": "Sensor 2 Status", "channel": 11, "value": 1, "unit": null },
+        { "name": "Hub Voltage", "channel": 9, "value": 0, "unit": "volts" }
+      ]
+    },
+    {
+      "name": "Periodic uplink with the second slot timed out",
+      "fPort": 1,
+      "input": "26F212312B312E30342B302E30302B32352E350D0A28F207342B544D4F0D0A4DBB0000",
+      "description": "Captured uplink where the probe on the second slot is disconnected. The hub still emits that slot's measurement record under task byte 0x28, filled with the status word \"4+TMO\" instead of readings. Sensor 1 keeps reporting with status 1, while Sensor 2 drops to status 0 and its measurements report the offline sentinel -9999, which lies outside every measured range, so the BACnet points stop serving the last good reading. The serial number identifies the installed probe rather than a measurement, so that channel is left untouched.",
+      "expectedOutput": [
+        { "name": "Sensor 1 Relative Permittivity", "channel": 2, "value": 1.04, "unit": "noUnits" },
+        { "name": "Sensor 1 Bulk Electrical Conductivity", "channel": 3, "value": 0, "unit": "millisiemens" },
+        { "name": "Sensor 1 Temperature", "channel": 4, "value": 25.5, "unit": "degreesCelsius" },
+        { "name": "Sensor 1 Status", "channel": 10, "value": 1, "unit": null },
+        { "name": "Sensor 2 Relative Permittivity", "channel": 6, "value": -9999, "unit": "noUnits" },
+        { "name": "Sensor 2 Bulk Electrical Conductivity", "channel": 7, "value": -9999, "unit": "millisiemens" },
+        { "name": "Sensor 2 Temperature", "channel": 8, "value": -9999, "unit": "degreesCelsius" },
+        { "name": "Sensor 2 Status", "channel": 11, "value": 0, "unit": null },
+        { "name": "Hub Voltage", "channel": 9, "value": 0, "unit": "volts" }
+      ]
+    }
+  ]
+}

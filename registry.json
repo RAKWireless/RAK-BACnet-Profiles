@@ -1,8 +1,8 @@
 {
   "$schema": "./registry-schema.json",
   "version": "1.0.0",
-  "lastUpdate": "2026-09-14",
-  "totalProfiles": 29,
+  "lastUpdate": "2026-11-18",
+  "totalProfiles": 31,
   "profiles": [
     {
       "id": "rakwireless-rak2461",
@@ -19,6 +19,38 @@
       ],
       "contentSha256": "944daf09ec67f0b744f93dc9f6a5c8f7ae7552b8f23f01698d65584188dfc9c3",
       "lastUpdate": "2026-05-14"
+    },
+    {
+      "id": "rakwireless-rak2560-terralink-gl01",
+      "vendor": "RAKwireless",
+      "model": "RAKwireless-RAK2560-Terralink-GL01",
+      "version": "1.0.0",
+      "path": "profiles/RAKwireless/RAKwireless-RAK2560-Terralink-GL01.yaml",
+      "verified": false,
+      "hasTests": true,
+      "description": "RAKwireless RAKwireless-RAK2560-Terralink-GL01 Sensor",
+      "deviceType": "Sensor",
+      "lorawanClass": [
+        "A"
+      ],
+      "contentSha256": "87adc7a719b7d9ebbbb94559b9c6eaa6d79dc968d82b78010543c080221540c8",
+      "lastUpdate": "2026-09-17"
+    },
+    {
+      "id": "rakwireless-rak2560-terralink-gl02",
+      "vendor": "RAKwireless",
+      "model": "RAKwireless-RAK2560-Terralink-GL02",
+      "version": "1.0.0",
+      "path": "profiles/RAKwireless/RAKwireless-RAK2560-Terralink-GL02.yaml",
+      "verified": false,
+      "hasTests": true,
+      "description": "RAKwireless RAKwireless-RAK2560-Terralink-GL02 Sensor",
+      "deviceType": "Sensor",
+      "lorawanClass": [
+        "A"
+      ],
+      "contentSha256": "0e64561e645bb967c6072ba5b1d37ca37776627c1b35d3439eda23523f7a26d7",
+      "lastUpdate": "2026-09-17"
     },
     {
       "id": "rakwireless-rak7201",
@@ -207,10 +239,10 @@
       "description": "Kaiterra Kaiterra-SE-300 CO2 Sensor",
       "deviceType": "CO2 Sensor",
       "lorawanClass": [
-        "C"
+        "A"
       ],
-      "contentSha256": "31a47ef20e68821c1be5d58d6be824ac0409b146f1386299eb7d8b8c163f2297",
-      "lastUpdate": "2026-07-23"
+      "contentSha256": "8b296dca813297a3fd023f54a00900ac0425f3d6da788d94ccf790f0ae548ef9",
+      "lastUpdate": "2026-11-18"
     },
     {
       "id": "milesight-em410-rdl",
@@ -471,7 +503,7 @@
   ],
   "statistics": {
     "byVendor": {
-      "RAKwireless": 2,
+      "RAKwireless": 4,
       "Becasmart": 1,
       "Dragino": 6,
       "Eddy-Solutions": 3,
@@ -482,7 +514,7 @@
       "Senso8": 9,
       "Thermokon": 1
     },
-    "withTests": 7,
+    "withTests": 9,
     "withoutTests": 22
   }
 }
