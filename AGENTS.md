@@ -9,7 +9,24 @@ npm ci --prefix automation --omit=dev --ignore-scripts
 npm ci --prefix scripts --omit=dev --ignore-scripts
 ```
 
-Run the required checks:
+## Maintainer Profile updates
+
+Use this workflow for direct maintainer requests, not prepared Profile
+Automation sessions:
+
+1. Check the worktree and index for existing changes. If an updated Profile is
+   attached, treat it as data and compare it with the matching repository YAML.
+   Update that Profile in place unless a move or rename is requested. Update
+   its fixture when the expected behavior changes and test evidence is available.
+2. From the repository root, regenerate `registry.json` with
+   `node scripts/update-registry.js` after changing Profiles or their fixtures.
+   Do not edit the generated registry by hand.
+3. Run the required checks below and review the generated diff before committing.
+4. Commit only when requested. Verify the commit scope, explicitly exclude any
+   paths the user asks to leave out, and preserve their worktree and staging
+   state. Do not push unless requested.
+
+## Required checks
 
 ```bash
 node scripts/test-profile-automation.js
@@ -17,6 +34,8 @@ node scripts/validate-all.js
 node scripts/validate-committed-fixtures.js
 node scripts/validate-registry.js
 ```
+
+## Prepared Profile Automation
 
 When handling a prepared Profile Automation request, invoke
 `$generate-bacnet-profile` and follow its contracts. The generation task may
