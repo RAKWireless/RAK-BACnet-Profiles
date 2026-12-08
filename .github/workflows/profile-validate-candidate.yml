@@ -99,7 +99,10 @@ jobs:
       - name: Combine candidate and validation status
         id: status
         if: always()
-        run: node automation/src/cli.js candidate-status --candidate automation/.work/candidate --report automation/.work/validation/report.json --attempt "${{ inputs.attempt }}" --output automation/.work/validation/combined.json --message-output automation/.work/validation/message.md
+        run: >-
+          node automation/src/cli.js candidate-status --candidate automation/.work/candidate
+          --source-bundle automation/.work/source/source-bundle.json --report automation/.work/validation/report.json
+          --attempt "${{ inputs.attempt }}" --output automation/.work/validation/combined.json --message-output automation/.work/validation/message.md
 
       - uses: actions/upload-artifact@v7
         if: always()

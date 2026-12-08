@@ -50,6 +50,11 @@ or copy decoder evidence into the official-document column.
 - `decoder-derived`: the user decoder is the primary complete source and known
   payloads verify it.
 
+A payload's optional `measuredFields` independently constrain the named
+decoded values and any supplied units. Partial readings alone do not qualify
+a payload as a complete known answer. Derive the remaining fixture output
+from the protocol evidence.
+
 `decoder-derived` requires complete coverage of every requested BACnet mapping
 and every relevant decoder message branch. For each generated field, the
 evidence matrix must establish offset, length, endianness, signedness, scale,

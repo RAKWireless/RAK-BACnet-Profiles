@@ -42,7 +42,7 @@ const UNIT_ALIASES = new Map([
   ['pa', 'pascals'], ['hpa', 'hectopascals'], ['kpa', 'kilopascals'], ['mbar', 'millibars'], ['bar', 'bars'],
   ['lux', 'luxes'], ['lx', 'luxes'],
   ['m', 'meters'], ['meter', 'meters'], ['mm', 'millimeters'], ['millimeter', 'millimeters'], ['cm', 'centimeters'],
-  ['l', 'liters'], ['liter', 'liters'], ['ml', 'milliliters'],
+  ['l', 'liters'], ['liter', 'liters'], ['ml', 'milliliters'], ['lmin', 'litersPerMinute'],
   ['s', 'seconds'], ['sec', 'seconds'], ['second', 'seconds'], ['min', 'minutes'], ['minute', 'minutes'], ['h', 'hours'], ['hour', 'hours'],
   ['w', 'watts'], ['kw', 'kilowatts'], ['mw', 'milliwatts'], ['wh', 'wattHours'], ['kwh', 'kilowattHours'],
   ['hz', 'hertz'], ['khz', 'kilohertz'], ['mhz', 'megahertz'],
@@ -51,8 +51,8 @@ const UNIT_ALIASES = new Map([
   ['raw', null], ['string', null], ['rawstring', null], ['text', null], ['ascii', null]
 ]);
 
-function normalize(value) {
-  return String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+function normalizeObjectName(value) {
+  return String(value || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
 }
 
 function normalizeObjectType(value) {
@@ -264,13 +264,10 @@ function formatRequestedMappings(mappings) {
   }).join('\n');
 }
 
-function findDatatypeEntry(profile, requestedName) {
-  const requested = normalize(requestedName);
-  return Object.values(profile.datatype || {}).find(config => {
-    if (!config || typeof config !== 'object') return false;
-    const actual = normalize(config.name);
-    return Boolean(actual && requested && actual === requested);
-  });
+function findDatatypeEntries(profile, requestedName) {
+  const requested = normalizeObjectName(requestedName);
+  if (!requested) return [];
+  return Object.entries(profile?.datatype || {}).filter(([, config]) => normalizeObjectName(config?.name) === requested);
 }
 
 function validateRequestedMapping(profile, mappingText) {
@@ -292,7 +289,8 @@ function validateRequestedMapping(profile, mappingText) {
     return { valid: false, errors, warnings, requested, failures };
   }
   for (const mapping of requested) {
-    const config = findDatatypeEntry(profile, mapping.name);
+    const [entry] = findDatatypeEntries(profile, mapping.name);
+    const config = entry?.[1];
     if (!config) {
       const message = `Requested BACnet parameter '${mapping.name}' is missing from datatype`;
       errors.push(message);
@@ -370,5 +368,6 @@ module.exports = {
   normalizeObjectType,
   normalizeUnit,
   equivalentUnits,
+  findDatatypeEntries,
   validateRequestedMapping
 };

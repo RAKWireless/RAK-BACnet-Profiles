@@ -157,7 +157,7 @@ mkdir -p profiles/Vendor/tests
 
 | 字段 | 默认值 | 行为 |
 |------|--------|------|
-| `checkTruncation` | `true` | 将每个输入按多种长度截断；解码器必须返回 `errors` 数组且不产生 BACnet `data` |
+| `checkTruncation` | `true` | 对每个输入抽查多个前缀。不完整的报文必须返回 `errors` 数组且不产生 BACnet 数据。有证据证明完整的前缀按独立用例校验。 |
 | `checkUnknownFPort` | `true` | 用未使用的 fPort 运行输入；解码器必须返回 `errors` 数组且不产生 `data` |
 | `checkFuzz` | `false` | 运行 16 个种子化模糊输入；输出必须确定且格式正确 |
 
@@ -170,7 +170,10 @@ mkdir -p profiles/Vendor/tests
 | `fPort` | ✅ | LoRaWAN 端口，整数 1–254 |
 | `input` | ✅ | 十六进制上行载荷。允许空格和连字符（如 `"01 75 64 05"` 或 `"01-75-64-05"`） |
 | `description` | ❌ | 载荷含义的人可读描述 |
+| `citation` | ❌ | 证明这些字节在该 fPort 构成完整报文、并支持期望输出的来源及具体位置 |
 | `expectedOutput` | ❌ | 期望解码出的 `data` 数组（见下文） |
+
+如果合法短报文也是长报文的前缀，为短报文单设用例，填写相同的 fPort、准确字节、`citation` 和完整的 `expectedOutput`。该用例必须成功解码。完整报文没有映射到任何 BACnet 值时，显式填写 `[]` 并返回 `{ data: [] }`。其他抽查到的前缀仍须报错。
 
 ### expectedOutput（期望输出）
 

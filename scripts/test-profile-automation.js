@@ -7,11 +7,13 @@ const os = require('os');
 const path = require('path');
 const Ajv = require('ajv');
 const yaml = require('js-yaml');
-const { parseIssue } = require('../automation/src/issue-parser');
+const { extractDownlinkExamples, parseIssue } = require('../automation/src/issue-parser');
 const { scrubPII } = require('../automation/src/pii-scrubber');
 const { decideIntake } = require('../automation/src/intake-policy');
 const { providerCatalog, resolveProvider, resolveAgentRuntime, MAX_AGENT_RESULT_BYTES } = require('../automation/src/config');
 const { parseArgs } = require('../automation/src/io');
+const { checkEM320DeviceTypeSwap } = require('../automation/test/pdf-manual-regression');
+const { testPdfDownloadRetry } = require('../automation/test/pdf-download-retry');
 const { normalizeCollectionExpectedSha, assertCollectionIssueSha } = require('../automation/src/issue-sha');
 const {
   expectedPaths,
@@ -62,6 +64,9 @@ const {
 const { runGeneratedProfileCI } = require('./run-profile-ci');
 const { evaluate: evaluateShadowRun, parseExpectedIssueNumbers } = require('./evaluate-shadow-run');
 const { mergeLastUpdatesFromRegistry } = require('./update-registry');
+const {
+  testIssue39FailureFeedback, testIssue41RepairFeedback, testDocumentedPacketConflictFeedback, testSourceFailureFeedback
+} = require('../automation/test/issue-feedback');
 
 const ROOT = path.resolve(__dirname, '..');
 const PERMISSION_LEVELS = { none: 0, read: 1, write: 2 };
@@ -388,6 +393,17 @@ function testShadowWorkflowDAG() {
   assert(workflow.jobs.start.steps.some(step => step.if === "inputs.mode == 'shadow'"), 'start must include an explicit shadow no-op');
   assert(workflow.jobs.mark_validating.steps.some(step => step.if === "inputs.mode == 'shadow'"), 'mark_validating must include an explicit shadow no-op');
   const source = fs.readFileSync(workflowPath, 'utf8');
+  const jobs = workflow.jobs;
+  assert.equal(jobs.collect.outputs.failure_message, '${{ steps.collect.outputs.failure_message }}');
+  const sourceFeedback = jobs.source_blocked.steps.find(step => step.env?.SOURCE_FAILURE_MESSAGE);
+  assert.equal(sourceFeedback.env.SOURCE_FAILURE_MESSAGE, '${{ needs.collect.outputs.failure_message }}');
+  assert(sourceFeedback.run.includes('--reason "${SOURCE_FAILURE_MESSAGE'));
+  const lastReport = jobs.blocked.steps.find(step => step.uses?.startsWith('actions/download-artifact'));
+  assert(lastReport.with.name.endsWith('-${{ env.LAST_ATTEMPT }}'));
+  assert.equal(jobs.blocked.env.LAST_ATTEMPT, "${{ needs.agent_2.result == 'skipped' && '1' || '2' }}");
+  const missingFeedback = jobs.blocked.steps.find(step => step.env?.AGENT_RESULT);
+  assert(missingFeedback.if.includes(`steps.${lastReport.id}.outcome != 'success'`));
+  assert(missingFeedback.run.includes('Attempt $LAST_ATTEMPT/2'));
   assert(!source.includes("inputs.issue_body_sha == 'current' && '' || inputs.issue_body_sha"));
 
   const attemptWorkflow = yaml.load(fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'profile-agent-attempt.yml'), 'utf8'), { schema: yaml.JSON_SCHEMA });
@@ -518,7 +534,7 @@ function testManualIssueMappingDiagnostics() {
   assert(comment.includes("Unsupported BACnet object type 'AnalogValueInput'"));
 }
 
-function testDownlinkIssue38Contracts() {
+function issue38Downlinks() {
   const downlinkBody = `### Downlink Support
 
 Yes - supports downlink commands
@@ -550,10 +566,17 @@ Downlink Payload: 0x713C
   issue.number = 38;
   issue.html_url = 'https://github.com/RAKWireless/RAK-BACnet-Profiles/issues/38';
   issue.body = issue.body
+    .replace('Acme', 'Eddy Solutions').replace('T100', 'LoRa IQ V2')
+    .replace('00 FA', 'fPort: 3 Payload: 120003012006000011624900505500000000')
     .replace(/### Downlink Support[\s\S]*?### BACnet Object Mapping Requirements/, downlinkBody)
-    .replace('- Temperature → AnalogInputObject (degreesCelsius)', `- Temperature → AnalogInputObject (degreesCelsius)
+    .replace('- Temperature → AnalogInputObject (degreesCelsius)', `- Flow Rate → AnalogInputObject (litersPerMinute)
 - Valve Control → BinaryOutputObject
 - Set Meter Report Period → AnalogValueObject (minutes)`);
+  return issue;
+}
+
+function testDownlinkIssue38Contracts() {
+  const issue = issue38Downlinks();
   const parsed = parseIssue(issue, { allowExisting: true });
   assert.equal(parsed.status, 'ready');
   assert.equal(parsed.downlinkEvidenceStatus, 'explicit');
@@ -619,6 +642,266 @@ Reference or verification source: Product manual section 7
   const unknown = parseIssue(unknownSupport, { allowExisting: true });
   assert.equal(unknown.status, 'manual');
   assert(unknown.manualReasons.some(reason => reason.includes('confirmed as Yes or No')));
+}
+
+function testDownlinkIssue38ObjectBinding() {
+  const issue = issue38Downlinks();
+  const legacy = parseIssue(issue, { allowExisting: true });
+  // The historical command blocks omitted the per-command object names.
+  issue.body = issue.body.replace(/^(Close Valve|Open Valve)$/gm, '$1\nBACnet object: Valve Control')
+    .replace(/^(Set Report Period \(\d+ mins\))$/gm, '$1\nBACnet object: Set Meter Report Period');
+  const intake = parseIssue(issue, { allowExisting: true });
+  assert.equal(intake.status, 'ready');
+  assert.deepEqual(intake.downlinkExamples.map(row => row.bacnetObject), [
+    'Valve Control', 'Valve Control', 'Set Meter Report Period', 'Set Meter Report Period'
+  ]);
+  const paths = expectedPaths(intake);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-issue38-binding-'));
+  try {
+    const profilePath = path.join(root, paths.profilePath);
+    const fixturePath = path.join(root, paths.fixturePath);
+    fs.mkdirSync(path.dirname(fixturePath), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, paths.profilePath), profilePath);
+    fs.copyFileSync(path.join(ROOT, paths.fixturePath), fixturePath);
+    const profileText = fs.readFileSync(profilePath, 'utf8');
+    const profile = yaml.load(profileText);
+    const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
+    const sourceBundlePath = path.join(root, 'source-bundle.json');
+    fs.writeFileSync(sourceBundlePath, JSON.stringify({ intake }));
+    const manifest = { ...paths, issueNumber: intake.issueNumber, issueBodySha: intake.issueBodySha };
+    fs.writeFileSync(path.join(root, 'manifest.json'), JSON.stringify(manifest));
+    fs.writeFileSync(path.join(root, 'agent-result.json'), JSON.stringify({
+      ...manifest, evidenceLevel: fixture.evidenceLevel, fPortPolicy: fixture.fPortPolicy
+    }));
+    const validate = () => validateAgentCandidate({ root, candidateDirectory: root, sourceBundlePath, includeRepositoryChecks: false });
+    const normal = validate();
+    assert.equal(normal.valid, true, JSON.stringify(normal.repair));
+
+    const swap = channel => channel === 10 ? 11 : 10;
+    for (const row of fixture.downlinkTestCases) row.channel = swap(row.channel);
+    fs.writeFileSync(fixturePath, JSON.stringify(fixture));
+    fs.writeFileSync(profilePath, profileText.replace(/data\.channel === (10|11)\b/g,
+      (_, channel) => `data.channel === ${swap(Number(channel))}`));
+    const swapped = validate();
+    assert.equal(swapped.valid, false);
+    assert.deepEqual(Object.keys(swapped.checks).filter(key => !swapped.checks[key].valid), ['issueCoverage']);
+    assert.deepEqual(swapped.checks.issueCoverage.failures.map(row => [row.code, row.payload, row.difference]), [
+      ['ISSUE_DOWNLINK_CHANNEL_MISMATCH', '7301', { path: 'channel', expected: 10, actual: 11 }],
+      ['ISSUE_DOWNLINK_CHANNEL_MISMATCH', '7300', { path: 'channel', expected: 10, actual: 11 }],
+      ['ISSUE_DOWNLINK_CHANNEL_MISMATCH', '7119', { path: 'channel', expected: 11, actual: 10 }],
+      ['ISSUE_DOWNLINK_CHANNEL_MISMATCH', '713C', { path: 'channel', expected: 11, actual: 10 }]
+    ]);
+    const comment = failureMarkdown(manifest, swapped);
+    for (const term of ['Close Valve', 'Valve Control', 'Set Meter Report Period', 'ISSUE_DOWNLINK_CHANNEL_MISMATCH', 'expected ` 10 `, actual ` 11 `']) {
+      assert(comment.includes(term), comment);
+    }
+    assert(validateIssueCoverage(legacy, fixture, profile).valid);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function testNamedDownlinkCoverage() {
+  const profile = { datatype: {
+    '1': { name: 'Main Valve', type: 'BinaryOutputObject', fport: 5 },
+    '2': { name: 'Backup Valve', type: 'BinaryOutputObject', fport: 5 },
+    '3': { name: 'Valve Status', type: 'BinaryInputObject' }
+  } };
+  const block = 'Command: Open\nBACnet object: Main Valve\nfPort: 5\nControl value: 0\nDownlink payload: 7300';
+  const { examples } = extractDownlinkExamples([block, block, block.replace('Main Valve', 'Backup Valve')].join('\n\n'));
+  assert.equal(examples.length, 2);
+  const testCase = { channel: 1, value: 0, expectedFPort: 5, expectedBytes: '73 00' };
+  const coverage = (downlinkExamples, downlinkTestCases) =>
+    validateIssueCoverage({ downlinkExamples }, { downlinkTestCases }, profile);
+  assert(coverage(examples, [testCase, { ...testCase, channel: 2 }]).valid);
+  const wrong = coverage(examples, [testCase]);
+  assert.deepEqual(wrong.failures.map(row => row.bacnetObject), ['Backup Valve']);
+
+  const partial = { ...examples[0], complete: false, hex: null };
+  assert(coverage([partial], [testCase]).valid);
+  for (const changed of [{ value: 1 }, { expectedFPort: 8 }]) {
+    assert.equal(coverage([partial], [{ ...testCase, ...changed }]).failures[0].code, 'ISSUE_DOWNLINK_NOT_COVERED');
+  }
+  const manual = { ...partial, fPort: null, value: null };
+  assert(coverage([manual], [testCase]).valid);
+  const uncovered = coverage([manual], [{ ...testCase, channel: 2 }]).failures[0];
+  assert.equal(uncovered.code, 'ISSUE_DOWNLINK_NOT_COVERED');
+  assert.equal(uncovered.channel, 1);
+  assert.equal(coverage([{ ...manual, bacnetObject: 'Valve Status' }], [testCase]).failures[0].code, 'ISSUE_DOWNLINK_OBJECT_NOT_WRITABLE');
+  assert.equal(coverage([{ ...manual, bacnetObject: 'Main Valve 北' }], [testCase]).failures[0].code, 'ISSUE_DOWNLINK_OBJECT_UNRESOLVED');
+  profile.datatype['4'] = { ...profile.datatype['1'] };
+  const ambiguous = coverage([manual], [testCase]).failures[0];
+  assert.equal(ambiguous.code, 'ISSUE_DOWNLINK_OBJECT_UNRESOLVED');
+  assert(ambiguous.message.includes('multiple datatype channels (1, 4)'));
+}
+
+function testMeasuredUplinkIntake() {
+  const issue = syntheticIssue();
+  const parse = examples => parseIssue({ ...issue, body: issue.body.replace('00 FA', examples) }, { allowExisting: true });
+  const parsed = parse([
+    'fPort 3: 00 FA', 'Measured: Temperature = -2.5 °C', 'Measured: Count = 0',
+    'fPort 4: 00 FA', 'Measured: Temperature = 1000', 'fPort 4: 00 FA', 'Measured: Temperature = 1000',
+    'fPort 4: 00 FB'
+  ].join('\n'));
+  assert.equal(parsed.status, 'ready', parsed.errors.join('\n'));
+  assert.deepEqual(parsed.uplinkExamples.map(({ hex, fPort, measuredFields }) => [hex, fPort, measuredFields]), [
+    ['00FA', 3, [{ name: 'Temperature', value: -2.5, unit: '°C' }, { name: 'Count', value: 0 }]],
+    ['00FA', 4, [{ name: 'Temperature', value: 1000 }]], ['00FB', 4, undefined]
+  ]);
+  const unknown = parse('00 FA\nMeasured: Count = 0');
+  assert.equal(unknown.uplinkExamples[0].fPort, null);
+  const mixed = parse('00 FA\nMeasured: Count = 0\nfPort 7: 00 FB\n00 FC\nMeasured: Count = 1\nfPort 8:\n00 FD\nMeasured: Count = 2');
+  assert.deepEqual(mixed.uplinkExamples.map(example => example.fPort), [null, 7, null, 8]);
+  for (const text of [
+    'Measured: Count = 1\n00 FA', '00 FA\nMeasured: Count = NaN',
+    '00 FA\nMeasured: Count = 1\nMeasured: Count = 0', 'Payload: 00FA / 00FB\nMeasured: Count = 0'
+  ]) assert.equal(parse(text).status, 'needs-info', text);
+}
+
+function testMeasuredUplinkPortSelection() {
+  const fixture = { fPortPolicy: { mode: 'fixed', ports: [1, 2] }, testCases: [
+    { input: '00FA', fPort: 1 }, { input: '00FA', fPort: 2 }
+  ] };
+  const sample = { hex: '00FA', measuredFields: [{ name: 'A', value: 1 }, { name: 'B', value: 2 }] };
+  const decoded = [
+    { hex: '00FA', fPort: 1, rows: [{ name: 'A', value: 1 }, { name: 'B', value: 0 }] },
+    { hex: '00FA', fPort: 2, rows: [{ name: 'A', value: 0 }, { name: 'B', value: 2 }] }
+  ];
+  const check = fPort => validateIssueCoverage({ uplinkExamples: [{ ...sample, fPort }] }, fixture, {}, decoded);
+  assert.equal(check(null).valid, false); // The two ports cannot supply one field each.
+  decoded[1].rows[0].value = 1;
+  assert(check(null).valid);
+  assert(check(2).valid);
+  assert.equal(check(1).failures[0].field, 'B');
+  assert.equal(check(3).failures[0].code, 'ISSUE_FPORT_NOT_COVERED');
+}
+
+function testPartialUplinkMeasurements() {
+  const issue = issue38Downlinks();
+  const payload = '120003012006000011624900505500000000';
+  const paths = expectedPaths(parseIssue(issue, { allowExisting: true }));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-measured-uplink-'));
+  try {
+    const profilePath = path.join(root, paths.profilePath);
+    const fixturePath = path.join(root, paths.fixturePath);
+    fs.mkdirSync(path.dirname(fixturePath), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, paths.profilePath), profilePath);
+    fs.copyFileSync(path.join(ROOT, paths.fixturePath), fixturePath);
+    const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
+    function validate(measurement) {
+      const body = issue.body.replace(payload, `${payload}\nMeasured: ${measurement}`);
+      const intake = parseIssue({ ...issue, body }, { allowExisting: true });
+      assert.equal(intake.status, 'ready', intake.errors.join('\n'));
+      const manifest = { ...paths, issueNumber: intake.issueNumber, issueBodySha: intake.issueBodySha };
+      const result = { ...manifest, evidenceLevel: fixture.evidenceLevel, fPortPolicy: fixture.fPortPolicy };
+      return candidateContractChecks({ profilePath, fixturePath, manifest, result, sourceBundle: { intake } });
+    }
+    const matching = 'Flow Rate = 0.6 L/min';
+    assert.equal(validate(matching).valid, true);
+    const mismatch = validate('Flow Rate = 0.7 litersPerMinute');
+    assert.equal(mismatch.valid, false);
+    assert(mismatch.checks.candidateStrict.valid);
+    const [failure] = repairFailures(mismatch);
+    assert.equal(failure.code, 'ISSUE_UPLINK_MEASUREMENT_MISMATCH');
+    assert.equal(failure.field, 'Flow Rate');
+    assert.equal(failure.payload, payload);
+    assert.equal(failure.fPort, 3);
+    assert.deepEqual(failure.difference, { path: 'value', expected: 0.7, actual: 0.6 });
+    const feedback = failureMarkdown({}, { ...mismatch, repair: { primaryFailure: failure } });
+    for (const term of ['Flow Rate', payload, '0.7', '0.6', failure.code]) assert(feedback.includes(term), feedback);
+    assert.deepEqual(repairFailures(validate('Flow Rate = 0.6 liters'))[0].difference,
+      { path: 'unit', expected: 'liters', actual: 'litersPerMinute' });
+    assert.equal(repairFailures(validate('Pressure = 0'))[0].code, 'ISSUE_UPLINK_MEASURED_FIELD_MISSING');
+
+    const partialFixture = structuredClone(fixture);
+    const flowReport = partialFixture.testCases.find(row => row.input === payload);
+    delete flowReport.expectedOutput;
+    fs.writeFileSync(fixturePath, JSON.stringify(partialFixture));
+    const partial = validate(matching);
+    assert(partial.checks.issueCoverage.valid);
+    assert.equal(partial.checks.fixtureContract.valid, false);
+    assert(partial.checks.fixtureContract.errors.some(error => error.includes('require expectedOutput')));
+
+    // Make both the decoder and its full expected outputs agree on the same tenfold error.
+    const original = fs.readFileSync(profilePath, 'utf8');
+    fs.writeFileSync(profilePath, original.replace('(readUint16(data, offset) & 0x0FFF) / 10', '(readUint16(data, offset) & 0x0FFF)'));
+    for (const testCase of fixture.testCases) {
+      for (const row of testCase.expectedOutput) if (row.name === 'Flow Rate') row.value *= 10;
+    }
+    fs.writeFileSync(fixturePath, JSON.stringify(fixture));
+    assert(runGeneratedProfileCI(profilePath, fixturePath).valid);
+    const failures = repairFailures(validate(matching));
+    assert.equal(failures.length, 1);
+    assert.deepEqual(failures[0].difference, { path: 'value', expected: 0.6, actual: 6 });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function testDocumentedUplinkPrefix() {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-uplink-prefix-'));
+  const profilePath = path.join(directory, 'Milesight-EM300-TH.yaml');
+  const fixturePath = path.join(directory, 'Milesight-EM300-TH.test.json');
+  const temperature = { name: 'Temperature', channel: 1, value: 27.2, unit: 'degreesCelsius' };
+  const humidity = { name: 'Humidity', channel: 2, value: 56.5, unit: 'percentRelativeHumidity' };
+  const periodic = { name: 'Periodic report', fPort: 85, input: '03671001046871', expectedOutput: [temperature, humidity] };
+  const alarm = { name: 'Temperature alarm', fPort: 85, input: '03-67 10-01', expectedOutput: [temperature],
+    citation: 'EM300-TH User Guide, Temperature threshold alarm example' };
+
+  function decodeUplink(input) {
+    const bytes = input.bytes;
+    const invalid = { data: [], errors: ['Incomplete or unsupported message'] };
+    if (![84, 85].includes(input.fPort) || bytes.length < 4 || bytes[0] !== 3 || bytes[1] !== 0x67) return invalid;
+    const value = ((bytes[2] | (bytes[3] << 8)) << 16 >> 16) / 10;
+    const data = [{ name: 'Temperature', channel: 1, value, unit: 'degreesCelsius' }];
+    if (bytes.length === 4) return { data };
+    if (bytes.length !== 7 || bytes[4] !== 4 || bytes[5] !== 0x68) return invalid;
+    data.push({ name: 'Humidity', channel: 2, value: bytes[6] / 2, unit: 'percentRelativeHumidity' });
+    return { data };
+  }
+
+  function validate(testCases, codec = decodeUplink.toString()) {
+    fs.writeFileSync(profilePath, yaml.dump({ codec, datatype: {
+      1: { name: temperature.name, type: 'AnalogInputObject', units: temperature.unit },
+      2: { name: humidity.name, type: 'AnalogInputObject', units: humidity.unit }
+    } }));
+    fs.writeFileSync(fixturePath, JSON.stringify({
+      schemaVersion: 1, profile: 'Milesight-EM300-TH', evidenceLevel: 'known-answer', strict: true,
+      robustness: { checkTruncation: true, checkUnknownFPort: true, checkFuzz: true },
+      sources: [{ type: 'official-document', reference: 'EM300-TH User Guide' }], testCases
+    }));
+    return validateTestFixture(profilePath, fixturePath);
+  }
+
+  try {
+    const rejectedPrefix = 'Periodic report: truncated length 4: decoder produced BACnet data';
+    assert(validate([periodic]).errors.includes(rejectedPrefix));
+    const accepted = validate([periodic, alarm]);
+    assert.equal(accepted.valid, true, accepted.errors.join('\n'));
+    for (const other of [
+      { ...alarm, fPort: 84 },
+      { ...alarm, input: '03670a01', expectedOutput: [{ ...temperature, value: 26.6 }] },
+      { ...alarm, citation: undefined },
+      { ...alarm, expectedOutput: undefined }
+    ]) {
+      assert(validate([other, periodic]).errors.includes(rejectedPrefix));
+    }
+    const wrong = validate([{ ...alarm, expectedOutput: [{ ...temperature, value: 272 }] }, periodic]);
+    assert(wrong.failures.some(item => item.code === 'FIXTURE_EXPECTED_OUTPUT_MISMATCH' && item.testCase === alarm.name));
+    const partial = decodeUplink.toString().replace('bytes.length === 4', 'bytes.length >= 4 && bytes.length <= 6');
+    const incomplete = validate([alarm, periodic], partial);
+    for (const length of [5, 6]) {
+      assert(incomplete.errors.includes(`Periodic report: truncated length ${length}: decoder produced BACnet data`));
+    }
+    const empty = { ...alarm, expectedOutput: [] };
+    const withEmptyAlarm = output => decodeUplink.toString().replace('if (bytes.length === 4) return { data };', `if (bytes.length === 4) return ${output};`);
+    assert.equal(validate([periodic, empty], withEmptyAlarm('{ data: [] }')).valid, true);
+    for (const invalid of ['invalid', '{}']) {
+      assert.equal(validate([periodic, empty], withEmptyAlarm(invalid)).valid, false);
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 function testDownlinkFixtureValidation() {
@@ -721,6 +1004,7 @@ function testProviderConfiguration() {
 function testPreparedInputWhitelist() {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-agent-input-'));
   const issue = syntheticIssue();
+  issue.body = issue.body.replace('00 FA', '00 FA\nMeasured: Temperature = 25 degreesCelsius');
   const intake = parseIssue(issue, { allowExisting: true });
   const bundlePath = path.join(temporary, 'bundle.json');
   fs.writeFileSync(bundlePath, JSON.stringify(buildSourceBundle({
@@ -736,6 +1020,7 @@ function testPreparedInputWhitelist() {
   assert.equal(request.evidence.officialDocumentAttempt.status, 'succeeded');
   assert.equal(request.evidence.fallback.used, false);
   validateAgentRequest(request);
+  assert.deepEqual(request.issue.uplinkExamples[0].measuredFields, [{ name: 'Temperature', value: 25, unit: 'degreesCelsius' }]);
   assert(!serialized.includes('customer@example.com'));
   assert(!serialized.includes('Secret Corp'));
   assert(!serialized.includes('Priority'));
@@ -1120,6 +1405,60 @@ function testNetworkBoundary() {
   assert.equal(sharePointDownloadUrl('https://tenant.sharepoint.com/:b:/g/personal/a/short'), null);
 }
 
+function testEM320DeviceTypeEnum() {
+  const table = 'Device Type ff 0f 1 00: Class A, 01: Class B, 02: Class C, 03: Class C to B Serial Number ff 16 8 16 digits';
+  checkEM320DeviceTypeSwap(table);
+}
+
+async function testTwoPagePdfFieldOffsets() {
+  const buffer = fs.readFileSync(path.join(ROOT, 'automation/test/golden/pdf/two-page-field-offsets.pdf'));
+  const extracted = await extractSourceText({ buffer, contentType: 'application/pdf' });
+  assert.equal(extracted.pages, 2);
+  assert.deepEqual(extracted.pdfSelection.omittedPages, []);
+  const fieldRows = extracted.text.split(/^--- Page \d+ ---$/m).slice(1)
+    .map(page => page.split('\n').filter(line => /^(TEMPERATURE|HUMIDITY)\b/.test(line)));
+  assert.deepEqual(fieldRows, [
+    ['TEMPERATURE offset 0 length 2 scale 0.1'],
+    ['HUMIDITY offset 0 length 2 scale 0.1']
+  ]);
+}
+
+async function testIncompletePdfStructure() {
+  const buffer = fs.readFileSync(path.join(ROOT, 'automation/test/golden/pdf/two-page-field-offsets.pdf'));
+  // Cut inside the document, before its page tree and trailer can be read.
+  const prefix = buffer.subarray(0, buffer.indexOf('2 0 obj'));
+  await assert.rejects(() => extractSourceText({ buffer: prefix, contentType: 'application/pdf' }), {
+    code: 'PDF_INVALID_STRUCTURE',
+    stage: 'pdf',
+    message: `PDF.js could not read the document structure (${prefix.length} bytes received). Missing from the PDF: startxref, %%EOF.`
+  });
+}
+
+function testPdfProtocolPageSelection() {
+  const { selectPdfPages } = require('../automation/src/pdf-pages');
+  const pages = [
+    '--- Page 1 ---\nContents\nUplink protocol .......... 4',
+    '--- Page 2 ---\n' + 'Installation. '.repeat(200),
+    '--- Page 3 ---\nThe payload is little-endian.',
+    '--- Page 4 ---\nField\tOffset\tType\tScale\tUnit\nTemperature\t2\tINT16\t0.1\t°C',
+    '--- Page 5 ---\nValues use the resolution in the table.'
+  ];
+  const expected = pages.slice(2).join('\n\n');
+  const selected = selectPdfPages(pages, {}, expected.length);
+  assert.equal(selected.text, expected);
+  assert.deepEqual(selected.pdfSelection, { tableCandidates: [4], omittedPages: [1, 2] });
+  assert.equal(selectPdfPages(pages).text, pages.join('\n\n'));
+  const small = selectPdfPages(pages, {}, pages[3].length);
+  assert.equal(small.text, pages[3]);
+  const cited = selectPdfPages(pages, { bacnetMappingReferences: [{ pages: '3' }] }, pages[3].length);
+  assert(cited.text.includes(pages[2]));
+  assert(cited.pdfSelection.omittedPages.includes(4));
+  assert.throws(() => selectPdfPages(pages, {}, 10), { code: 'PDF_PAGE_BUDGET_EXCEEDED' });
+  const scrubbed = selectPdfPages([undefined, '--- Page 2 ---\nEngineer: a@example.com']);
+  assert.deepEqual(scrubbed.pdfSelection.omittedPages, [1]);
+  assert(!scrubbed.text.includes('@'));
+}
+
 async function testStructuredSourceExtraction() {
   assert.equal(normalizeStructuredText(' alpha  \r\n\r\n\r\n beta\t \r'), 'alpha\n\n beta');
   assert.equal(compactText('--- Page 1 ---\n\n \t'), '');
@@ -1155,10 +1494,7 @@ async function testStructuredSourceExtraction() {
 
   const pageOne = await renderPdfPage({
     pageNumber: 1,
-    getTextContent: async options => {
-      assert.deepEqual(options, { normalizeWhitespace: false, disableCombineTextItems: false });
-      return { items };
-    }
+    getTextContent: async () => ({ items })
   });
   const pageTwo = await renderPdfPage({
     pageNumber: 2,
@@ -1511,7 +1847,7 @@ function testMetadataAndShadowEvaluation() {
   assert.equal(undersizedRollout.valid, false);
   assert.equal(undersizedRollout.sampleSizeSufficient, false);
 
-  assert.equal(failureMarkdown({}, {
+  const legacyFeedback = failureMarkdown({}, {
     checks: {
       fixtureContract: {
         valid: false,
@@ -1520,7 +1856,10 @@ function testMetadataAndShadowEvaluation() {
         failures: [{ code: 'VALIDATION_ERROR', checkPath: 'fixtureContract', message: 'ignored by legacy comment' }]
       }
     }
-  }, 1), '## Profile Automation stopped\n\nAttempt: 1/2\n\n- fixtureContract: legacy contract error\n');
+  }, 1);
+  assert(legacyFeedback.includes('Attempt: 1/2'));
+  assert(legacyFeedback.includes('fixtureContract: legacy contract error'));
+  assert(!legacyFeedback.includes('ignored by legacy comment'));
 
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-validation-message-'));
   try {
@@ -1591,6 +1930,12 @@ async function main() {
     testIssueParsingAndPII,
     testManualIssueMappingDiagnostics,
     testDownlinkIssue38Contracts,
+    testDownlinkIssue38ObjectBinding,
+    testNamedDownlinkCoverage,
+    testMeasuredUplinkIntake,
+    testMeasuredUplinkPortSelection,
+    testPartialUplinkMeasurements,
+    testDocumentedUplinkPrefix,
     testDownlinkFixtureValidation,
     testTrustAndApprovalStateMachine,
     testProviderConfiguration,
@@ -1603,11 +1948,20 @@ async function main() {
     testRetryableAttemptSeedingWithoutCandidatePatch,
     testNetworkBoundary,
     testStructuredSourceExtraction,
+    testTwoPagePdfFieldOffsets,
+    testIncompletePdfStructure,
+    testPdfDownloadRetry,
+    testPdfProtocolPageSelection,
+    testEM320DeviceTypeEnum,
     testStructuredRepairDiagnostics,
     testDecoderTrustClassification,
     testAutomationGoldens,
     testStrictFixtureRequiresExplicitRobustness,
     testMetadataAndShadowEvaluation,
+    testIssue39FailureFeedback,
+    testIssue41RepairFeedback,
+    testDocumentedPacketConflictFeedback,
+    testSourceFailureFeedback,
     testRegistryMetadataPreservation
   ];
   for (const test of tests) {

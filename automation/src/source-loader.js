@@ -4,9 +4,10 @@ const crypto = require('crypto');
 const dns = require('dns').promises;
 const https = require('https');
 const net = require('net');
-const pdf = require('pdf-parse');
+const path = require('node:path');
 const { MAX_SOURCE_BYTES, MAX_SOURCE_TEXT } = require('./config');
 const { scrubPII } = require('./pii-scrubber');
+const { selectPdfPages } = require('./pdf-pages');
 
 function isPrivateAddress(address) {
   if (net.isIPv4(address)) {
@@ -50,9 +51,44 @@ function createPinnedLookup(selected) {
   };
 }
 
+function isPdf(buffer, contentType) {
+  return /application\/pdf/i.test(contentType) || buffer.subarray(0, 4).toString() === '%PDF';
+}
+
+function incompletePdfResponse(response, buffer, interrupted, url) {
+  const { headers, statusCode } = response;
+  if (statusCode < 200 || statusCode >= 300) return null;
+  if (!isPdf(buffer, headers['content-type']) && !/\.pdf$/i.test(url.pathname)) return null;
+  const size = buffer.length;
+  const reasons = [];
+  if (interrupted) reasons.push('the response ended prematurely');
+  if (!size) reasons.push('the PDF body is empty');
+  const length = headers['content-length'];
+  if (length !== undefined && Number(length) !== size) reasons.push(`Content-Length declared ${Number(length)} bytes`);
+  if (statusCode === 206) {
+    const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(headers['content-range'] || '');
+    if (!range) reasons.push('HTTP 206 without a verifiable complete Content-Range');
+    else if (Number(range[1]) !== 0 || Number(range[2]) !== size - 1 || Number(range[3]) !== size) {
+      reasons.push(`HTTP 206 returned bytes ${range[1]}-${range[2]} of ${range[3]}`);
+    }
+  }
+  // A server can label a saved prefix as HTTP 200 with a matching length.
+  if (buffer.subarray(0, 4).toString() === '%PDF') {
+    const eof = buffer.lastIndexOf('%%EOF');
+    const xref = buffer.lastIndexOf('startxref');
+    if (eof < 0) reasons.push(xref < 0 ? 'missing startxref and %%EOF' : 'missing %%EOF');
+    else if (xref > eof) reasons.push('missing %%EOF after the last startxref');
+  }
+  if (!reasons.length) return null;
+  return Object.assign(new Error(`Received ${size} PDF bytes: ${reasons.join('; ')}.`), {
+    code: 'PDF_DOWNLOAD_INCOMPLETE', stage: 'download'
+  });
+}
+
 function requestAddress(url, selected) {
   return new Promise((resolve, reject) => {
     let settled = false;
+    let failResponse;
     const finish = (callback, value) => {
       if (settled) return;
       settled = true;
@@ -60,7 +96,7 @@ function requestAddress(url, selected) {
     };
     const request = https.request(url, {
       method: 'GET',
-      headers: { 'User-Agent': 'RAK-BACnet-Profile-Automation/2.0' },
+      headers: { 'User-Agent': 'RAK-BACnet-Profile-Automation/2.0', 'Accept-Encoding': 'identity' },
       lookup: createPinnedLookup(selected)
     }, response => {
       const declaredLength = Number(response.headers['content-length'] || 0);
@@ -74,20 +110,26 @@ function requestAddress(url, selected) {
       response.on('data', chunk => {
         total += chunk.length;
         if (total > MAX_SOURCE_BYTES) {
-          request.destroy(new Error(`Source exceeds ${MAX_SOURCE_BYTES} bytes`));
+          finish(reject, new Error(`Source exceeds ${MAX_SOURCE_BYTES} bytes`));
+          request.destroy();
           return;
         }
         chunks.push(chunk);
       });
-      response.on('end', () => finish(resolve, {
-        status: response.statusCode || 0,
-        headers: response.headers,
-        buffer: Buffer.concat(chunks)
-      }));
-      response.on('error', error => finish(reject, error));
+      function finishResponse(error) {
+        if (settled) return;
+        const buffer = Buffer.concat(chunks);
+        const failure = incompletePdfResponse(response, buffer, Boolean(error) || !response.complete, url) || error;
+        if (failure) finish(reject, failure);
+        else finish(resolve, { status: response.statusCode || 0, headers: response.headers, buffer });
+      }
+      failResponse = finishResponse;
+      response.on('end', () => finishResponse());
+      response.on('aborted', () => finishResponse(new Error('Source response ended prematurely')));
+      response.on('error', finishResponse);
     });
     request.setTimeout(20000, () => request.destroy(new Error('Source download timed out')));
-    request.on('error', error => finish(reject, error));
+    request.on('error', error => failResponse ? failResponse(error) : finish(reject, error));
     request.end();
   });
 }
@@ -98,6 +140,7 @@ async function requestDocument(url, addresses) {
     try {
       return await requestAddress(url, address);
     } catch (error) {
+      if (error.code === 'PDF_DOWNLOAD_INCOMPLETE') throw error;
       lastError = error;
     }
   }
@@ -241,35 +284,62 @@ function reconstructPdfItems(rawItems) {
   }).join('\n');
 }
 
-async function renderPdfPage(pageData) {
+async function renderPdfPage(pageData, onReadError) {
   const pageNumber = Number.isInteger(pageData && pageData.pageNumber) && pageData.pageNumber > 0
     ? pageData.pageNumber
     : 1;
   const marker = `--- Page ${pageNumber} ---`;
   try {
-    const content = await pageData.getTextContent({
-      normalizeWhitespace: false,
-      disableCombineTextItems: false
-    });
+    const content = await pageData.getTextContent();
     const body = reconstructPdfItems(content && content.items);
     return normalizeStructuredText(body ? `${marker}\n${body}` : marker);
   } catch {
+    onReadError?.();
     return marker;
   }
 }
 
-async function extractSourceText(download) {
-  const isPdf = /application\/pdf/i.test(download.contentType) || download.buffer.subarray(0, 4).toString() === '%PDF';
-  if (isPdf) {
-    const parsed = await pdf(download.buffer, { pagerender: renderPdfPage });
-    const text = normalizeStructuredText(parsed.text || '');
-    if (compactText(text).length < 200) {
+async function extractPdfText(buffer, intake) {
+  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const assets = path.dirname(require.resolve('pdfjs-dist/package.json'));
+  const task = getDocument({
+    data: Uint8Array.from(buffer),
+    useSystemFonts: false,
+    useWorkerFetch: false,
+    cMapUrl: path.join(assets, 'cmaps') + path.sep,
+    standardFontDataUrl: path.join(assets, 'standard_fonts') + path.sep
+  });
+  try {
+    const document = await task.promise;
+    const pages = Array(document.numPages).fill('');
+    for (let number = 1; number <= document.numPages; number++) {
+      const page = await document.getPage(number).catch(() => null);
+      if (!page) continue;
+      let readable = true;
+      const text = await renderPdfPage(page, () => { readable = false; });
+      if (readable) pages[number - 1] = text;
+      page.cleanup();
+    }
+    if (compactText(pages.join('\n\n')).length < 200) {
       const error = new Error('PDF appears to be scanned or has insufficient extractable text; OCR is not supported');
       error.code = 'OCR_UNSUPPORTED';
       throw error;
     }
-    return { text, type: 'pdf', pages: parsed.numpages || null };
+    return { ...selectPdfPages(pages, intake), type: 'pdf', pages: document.numPages };
+  } catch (error) {
+    if (error.name !== 'InvalidPDFException') throw error;
+    const missing = ['startxref', '%%EOF'].filter(marker => !buffer.includes(marker));
+    const detail = missing.length ? ` Missing from the PDF: ${missing.join(', ')}.` : '';
+    throw Object.assign(new Error(`PDF.js could not read the document structure (${buffer.length} bytes received).${detail}`, { cause: error }), {
+      code: 'PDF_INVALID_STRUCTURE', stage: 'pdf'
+    });
+  } finally {
+    await task.destroy();
   }
+}
+
+async function extractSourceText(download, intake) {
+  if (isPdf(download.buffer, download.contentType)) return extractPdfText(download.buffer, intake);
   const isText = /^text\//i.test(download.contentType) || /application\/(?:json|xml|xhtml\+xml)/i.test(download.contentType);
   if (!isText) throw new Error(`Unsupported source content type: ${download.contentType || 'unknown'}`);
   const raw = download.buffer.toString('utf8');
@@ -286,14 +356,26 @@ function boundedSourceText(value) {
 }
 
 async function loadOfficialSource(intake) {
-  const download = await fetchDocument(intake.datasheetUrl);
-  const extracted = await extractSourceText(download);
+  let download;
+  try {
+    download = await fetchDocument(intake.datasheetUrl);
+  } catch (first) {
+    if (first.code !== 'PDF_DOWNLOAD_INCOMPLETE') throw first;
+    try {
+      // Start from the submitted URL so redirects and address checks run again.
+      download = await fetchDocument(intake.datasheetUrl);
+    } catch (second) {
+      throw Object.assign(new Error(`Download attempt 1 of 2: ${first.message} Download attempt 2 of 2: ${second.message}`, { cause: second }), {
+        code: second.code || 'SOURCE_UNAVAILABLE', stage: second.stage || 'download'
+      });
+    }
+  }
+  const extracted = await extractSourceText(download, intake);
   return {
+    ...extracted,
     url: download.finalUrl,
-    type: extracted.type,
-    pages: extracted.pages,
     sha256: crypto.createHash('sha256').update(download.buffer).digest('hex'),
-    text: boundedSourceText(extracted.text)
+    text: extracted.type === 'pdf' ? extracted.text : boundedSourceText(extracted.text)
   };
 }
 

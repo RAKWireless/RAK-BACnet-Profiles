@@ -84,6 +84,7 @@
           "fPort": { "type": "integer", "minimum": 1, "maximum": 254 },
           "input": { "type": "string", "pattern": "^(?:[0-9A-Fa-f]{2}[\\s-]*)+$" },
           "description": { "type": "string" },
+          "citation": { "type": "string", "pattern": "\\S" },
           "expectedOutput": {
             "type": "array",
             "items": {

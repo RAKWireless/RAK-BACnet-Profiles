@@ -171,6 +171,7 @@ function sourceMetadata(source) {
   if (!source) return null;
   return {
     preparedPath: '.profile-agent/input/official-document.txt',
+    ...(source.pdfSelection ? { pdfSelection: source.pdfSelection } : {}),
     url: source.url,
     type: source.type,
     pages: source.pages || null,
@@ -221,10 +222,13 @@ function prepareAgentInput(bundlePath, outputDirectory, options = {}) {
   fs.rmSync(officialDocumentPath, { force: true });
   fs.rmSync(decoderPath, { force: true });
 
-  const examples = (intake.uplinkExamples || []).map(({ fPort, explicitFPort, hex }) => ({
+  const examples = (intake.uplinkExamples || []).map(({ fPort, explicitFPort, hex, measuredFields }) => ({
     fPort: Number.isInteger(fPort) ? fPort : null,
     explicitFPort: Boolean(explicitFPort),
-    hex
+    hex,
+    ...(measuredFields?.length ? {
+      measuredFields: measuredFields.map(({ name, value, unit }) => unit === undefined ? { name, value } : { name, value, unit })
+    } : {})
   }));
   const downlinkExamples = (intake.downlinkExamples || []).map(example => ({
     command: example.command || null,

@@ -3,6 +3,8 @@
 const fs = require('fs');
 const path = require('path');
 const { readJson, writeText, appendGithubOutput } = require('./io');
+const { MAX_ATTEMPTS } = require('./config');
+const { scrubPII } = require('./pii-scrubber');
 
 function safeMarkdown(value) {
   return String(value ?? '').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|').replace(/@/g, '@\u200b');
@@ -38,17 +40,124 @@ function intakeComment(intake, decision) {
 function reportErrors(report) {
   if (!report) return ['Validation report was not produced'];
   const errors = [];
-  for (const [name, check] of Object.entries(report.checks || {})) {
-    for (const error of check.errors || []) errors.push(`${name}: ${error}`);
+  function collectChecks(checks, prefix = '') {
+    for (const [name, check] of Object.entries(checks || {})) {
+      const checkPath = `${prefix}${name}`;
+      if (Array.isArray(check?.errors)) {
+        for (const error of check.errors) errors.push(`${checkPath}: ${error}`);
+      }
+      if (check?.checks) collectChecks(check.checks, `${checkPath}.checks.`);
+    }
   }
-  for (const error of report.errors || []) errors.push(error);
+  collectChecks(report.checks);
+  if (Array.isArray(report.errors)) {
+    for (const error of report.errors) errors.push(error);
+  }
   if (report.error) errors.push(report.error);
   return errors;
 }
 
+// Diagnostics can contain excerpts from user-supplied evidence or invalid Agent output.
+// Render bounded, single-line literals inside the bot's own Markdown.
+function diagnosticLiteral(value, limit = 800) {
+  const text = scrubPII(String(value))
+    .replace(/https?:\/\/[^\s<>"`]+/gi, '[URL omitted]')
+    .replace(/<!--/g, '<\u200b!--')
+    .replace(/@/g, '@\u200b')
+    .replace(/[\s\u0000-\u001f\u007f]+/g, ' ').trim();
+  const excerpt = text.length > limit ? `${text.slice(0, limit)}…` : text;
+  const ticks = excerpt.match(/`+/g) || [];
+  const fence = '`'.repeat(1 + Math.max(0, ...ticks.map(run => run.length)));
+  return `${fence} ${excerpt} ${fence}`;
+}
+
+function sourceFailureMarkdown(bundle) {
+  const { error, sourceError, decoderError } = bundle;
+  if (!error) return '';
+  const intake = error.stage === 'intake';
+  const lines = ['## Profile Automation stopped', '',
+    `**${intake ? 'Issue intake' : 'Source collection'}** · ${diagnosticLiteral(error.code || 'SOURCE_COLLECTION_FAILED')}`,
+    '', diagnosticLiteral(error.message)];
+  for (const [label, cause] of [['Official document', sourceError], ['Decoder', decoderError]]) {
+    if (cause && (cause.code !== error.code || cause.message !== error.message)) {
+      lines.push('', `**${label}** ${cause.code ? diagnosticLiteral(cause.code) + ' ' : ''}${diagnosticLiteral(cause.message)}`);
+    }
+  }
+  let action = 'Check the Product Manual/Datasheet link in the original Issue and supply an accessible machine-readable document or a decoder with verified payload examples.';
+  if (error.code === 'PDF_INVALID_STRUCTURE') action = 'Replace the Product Manual/Datasheet link in the original Issue with a complete PDF that opens successfully, then retry generation.';
+  if (error.code === 'PDF_DOWNLOAD_INCOMPLETE') action = 'Check that the Product Manual/Datasheet link serves the entire PDF. Update the link in the original Issue if needed, then retry generation.';
+  if (intake) action = error.code === 'INTAKE_NOT_READY'
+    ? 'Edit the original Issue to address the intake diagnostics and run generation for that revision.'
+    : 'Check that the collect job can read the current Issue revision and rerun it.';
+  return [...lines, '', action, ''].join('\n');
+}
+
+function validationFeedback(report) {
+  if (report?.code === 'VALIDATION_REPORT_MISSING' || report?.code === 'VALIDATION_REPORT_INVALID') {
+    return [`**Validation report** · ${diagnosticLiteral(report.code)}`, '', diagnosticLiteral(report.error), '',
+      'Inspect the clean validation job and its report artifact before retrying generation.'];
+  }
+  const primary = report?.repair?.primaryFailure;
+  const lines = [`**Candidate validation** · ${diagnosticLiteral(primary?.code || 'VALIDATION_ERROR')}`];
+  if (primary) {
+    lines.push('', diagnosticLiteral(primary.message));
+    for (const [key, label] of [['checkPath', 'Check'], ['field', 'Field'], ['testCase', 'Test case'],
+      ['payload', 'Payload'], ['channel', 'Channel'], ['fPort', 'fPort'], ['value', 'Control value']]) {
+      if (primary[key] != null) lines.push(`- ${label} ${diagnosticLiteral(primary[key])}`);
+    }
+    const difference = primary.difference;
+    if (difference) {
+      let detail = `- First difference at ${diagnosticLiteral(difference.path)}`;
+      for (const key of ['expected', 'actual']) {
+        const value = difference[key];
+        if (value === undefined) continue;
+        detail += `, ${key} ${diagnosticLiteral(typeof value === 'object' ? JSON.stringify(value) : value, 160)}`;
+      }
+      lines.push(detail);
+    }
+  }
+  const represented = primary ? [primary.message, `${primary.checkPath}: ${primary.message}`,
+    `${primary.checkPath}: ${primary.testCase}: ${primary.message}`] : [];
+  const errors = reportErrors(report).filter(error => !represented.includes(error));
+  if (errors.length) {
+    lines.push('', ...errors.slice(0, 4).map(error => `- ${diagnosticLiteral(error)}`));
+    if (errors.length > 4) lines.push(`- See the validation report for ${errors.length - 4} more diagnostics.`);
+  } else if (!primary) {
+    lines.push('', 'The candidate failed validation without a diagnostic. Inspect the validation job.');
+  }
+  lines.push('', primary?.hint ? `**Next step** ${diagnosticLiteral(primary.hint)}` :
+    'Review the reported check and correct the candidate or fixture against the Issue evidence.');
+  return lines;
+}
+
 function failureMarkdown(manifest, report, attempt = 1) {
-  const errors = reportErrors(report);
-  return `## Profile Automation stopped\n\nAttempt: ${attempt}/2\n\n${errors.map(error => `- ${safeMarkdown(error)}`).join('\n') || '- Candidate did not pass clean validation.'}\n`;
+  const lines = ['## Profile Automation stopped', '', `Attempt: ${attempt}/${MAX_ATTEMPTS}`, ''];
+  if (report?.retryable === false) lines.push('This failure requires a change to the request or maintainer intervention before retrying.', '');
+  else if (report?.retryable === true) {
+    lines.push(attempt >= MAX_ATTEMPTS ? 'All automatic attempts have been used.' : 'This failure is repairable.', '');
+  }
+  const source = report?.sourceContext;
+  if (source?.type) {
+    lines.push(`Official source: ${diagnosticLiteral(source.type)}${Number.isInteger(source.pages) ? ` (${source.pages} pages)` : ''}`, '');
+  } else if (source?.fallback?.used) {
+    lines.push(`Using decoder fallback after official source failure ${diagnosticLiteral(source.fallback.reasonCode || 'SOURCE_UNAVAILABLE')}.`, '');
+  }
+  if (manifest.status === 'blocked') {
+    const { code, message } = manifest.blocker;
+    const actions = {
+      'insufficient-evidence': 'Edit the original Issue with the missing official reference or a verified payload and its expected values for the named mapping.',
+      'evidence-conflict': 'If the sources disagree, edit the original Issue with the reference or verified payload that resolves the conflict. If a documented device message conflicts with a validation rule, ask a maintainer to review that rule before retrying.',
+      'unsupported-scope': 'Ask a maintainer to handle the request manually or narrow it to a supported device.'
+    };
+    lines.push(`**Evidence review** · ${diagnosticLiteral(code)}`, '', diagnosticLiteral(message, 1800), '',
+      actions[code] || 'Review the blocker and update the original Issue before retrying.');
+  } else if (manifest.status === 'invalid-agent-output') {
+    lines.push(`**Agent output** · ${diagnosticLiteral(manifest.status)}`, '', diagnosticLiteral(manifest.reason || report?.error || 'Agent output could not be captured.'), '',
+      'Check the Agent result against the output schema and the allowed candidate paths before rerunning generation.');
+  } else {
+    lines.push(...validationFeedback(report));
+  }
+  return [...lines, ''].join('\n');
 }
 
 function syncFailureMessage(outputPath, manifest, report, attempt = 1) {
@@ -124,6 +233,7 @@ function preparePublish(candidateDirectory, validationReportPath, options = {}) 
 module.exports = {
   safeMarkdown,
   intakeComment,
+  sourceFailureMarkdown,
   failureMarkdown,
   syncFailureMessage,
   reportErrors,

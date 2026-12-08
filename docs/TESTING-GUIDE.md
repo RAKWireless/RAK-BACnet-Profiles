@@ -157,7 +157,7 @@ All three checks default as shown:
 
 | Field | Default | Behavior |
 |-------|---------|----------|
-| `checkTruncation` | `true` | Truncates each input at many lengths; the decoder must return an `errors` array and no BACnet `data` |
+| `checkTruncation` | `true` | Samples prefixes of each input. Incomplete packets must return an `errors` array and no BACnet data. Documented complete prefixes are checked as standalone cases. |
 | `checkUnknownFPort` | `true` | Runs inputs on an unused fPort; the decoder must return an `errors` array and no `data` |
 | `checkFuzz` | `false` | Runs 16 seeded fuzz inputs; output must be deterministic and well-formed |
 
@@ -170,7 +170,14 @@ All three checks default as shown:
 | `fPort` | ✅ | LoRaWAN port, integer 1–254 |
 | `input` | ✅ | Uplink payload in hex. Spaces and dashes are allowed (e.g. `"01 75 64 05"` or `"01-75-64-05"`) |
 | `description` | ❌ | Human-readable meaning of the payload |
+| `citation` | ❌ | Source and location establishing that these bytes form a complete message on this fPort and support its expected output |
 | `expectedOutput` | ❌ | Expected decoded `data` array (see below) |
+
+A short packet can also be the start of a longer packet. Give the short
+packet a separate case with the same fPort, exact bytes, a `citation`, and
+full `expectedOutput`. The validator requires that case to decode
+successfully. A complete message with zero mapped rows must explicitly
+expect `[]` and return `{ data: [] }`. Other sampled prefixes must fail closed.
 
 ### expectedOutput
 

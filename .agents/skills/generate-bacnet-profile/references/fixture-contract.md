@@ -116,13 +116,26 @@ For `ignored`, do not add fPort-dependent branches and set
 `robustness.checkTruncation` and `robustness.checkFuzz` must remain explicitly
 set to `true`; omitting them is a validation error.
 
+Some protocols use a complete short message as the prefix of a longer one.
+When the prepared evidence establishes that the short message is valid on the
+same fPort, add a separate uplink test case with its exact bytes, full
+`expectedOutput`, and a `citation` identifying the source and example or
+section that proves the message boundary and values. The validator checks
+that case as a successful decode. Use an empty expected array only when the
+complete message yields no mapped BACnet rows. All other sampled prefixes
+must fail closed, including a valid record followed by an incomplete one.
+
 Once a committed fixture has `strict: true`, repository CI permanently applies
 candidate-strict validation to that Profile.
 
 Each downlink case uses the BACnet `channel` and finite numeric `value` passed
 to `Encode`, the `expectedFPort` declared on that datatype object, and exact
 hexadecimal `expectedBytes`. Include all complete Issue vectors even when
-several exercise the same channel. On strict fixtures the validator also
+several exercise the same channel. When a command specifies a BACnet object,
+use the channel of the unique writable datatype entry with that name. For a
+manual-derived command, test that channel using the documented encoding and
+preserve any control value, fPort, or bytes already supplied in the Issue.
+On strict fixtures the validator also
 requires unknown channels and non-numeric values to fail closed.
 
 Documentation-only cases may warn about missing independent oracles, but every
