@@ -170,9 +170,22 @@ function syncFailureMessage(outputPath, manifest, report, attempt = 1) {
   return true;
 }
 
-function evidenceTable(rows) {
-  const body = (rows || []).map(row => (
-    `| ${safeMarkdown(row.field)} | ${safeMarkdown(row.officialDocument || '—')} | ${safeMarkdown(row.decoder || '—')} | ${safeMarkdown(row.knownPayload || '—')} | ${safeMarkdown(row.resolution)} | ${safeMarkdown(row.resolvedValue)} | ${safeMarkdown(row.rationale)} |`
+function officialEvidenceCell(row, excerpts) {
+  if (!Array.isArray(row.officialDocument)) return safeMarkdown(row.officialDocument || '—');
+  if (!excerpts || excerpts.length !== row.officialDocument.length || !excerpts.length) {
+    throw new Error('Verified PDF excerpts are missing from the clean validation report');
+  }
+  return excerpts.map(({ page, startLine, endLine, quote }) => {
+    const location = startLine ? `p. ${page}, L${startLine}–${endLine}` : `p. ${page}`;
+    const text = quote.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/\|/g, '&#124;').replace(/@/g, '&#64;').replace(/\r?\n/g, '<br>');
+    return `${location} <code>${text}</code>`;
+  }).join('<br>');
+}
+
+function evidenceTable(rows, verified) {
+  const body = (rows || []).map((row, index) => (
+    `| ${safeMarkdown(row.field)} | ${officialEvidenceCell(row, verified?.[index])} | ${safeMarkdown(row.decoder || '—')} | ${safeMarkdown(row.knownPayload || '—')} | ${safeMarkdown(row.resolution)} | ${safeMarkdown(row.resolvedValue)} | ${safeMarkdown(row.rationale)} |`
   ));
   return `| Field | Official document | Decoder | Known payload | Resolution | Value | Rationale |\n|---|---|---|---|---|---|---|\n${body.length ? body.join('\n') : '| — | — | — | — | — | — | No rows returned |'}`;
 }
@@ -214,7 +227,7 @@ function preparePublish(candidateDirectory, validationReportPath, options = {}) 
     `- fPort policy: \`${safeMarkdown(JSON.stringify(result.fPortPolicy))}\`\n` +
     `- Clean validation: **passed**\n` +
     `- Hardware verified: **no**\n\n` +
-    `### Evidence matrix\n\n${evidenceTable(result.evidenceMatrix)}\n\n` +
+    `### Evidence matrix\n\n${evidenceTable(result.evidenceMatrix, report.checks?.pdfCitations?.excerpts)}\n\n` +
     `### Agent summary\n\n${safeMarkdown(result.summary)}\n\n` +
     `### Warnings\n\n${warnings}\n\n` +
     `> The automation will never mark this PR ready, approve it, or merge it.\n\n` +

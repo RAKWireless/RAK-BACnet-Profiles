@@ -31,7 +31,7 @@ function tableScore(text, names) {
   return columns * 2 + Math.min(dataRows, 5) + (encoded ? 3 : 0) + Math.min(matched, 3) * 2;
 }
 
-function selectPdfPages(pageTexts, intake = {}, budget = MAX_SOURCE_TEXT) {
+function selectPdfPages(pageTexts, intake = {}, budget = MAX_SOURCE_TEXT, { retainFullText = false } = {}) {
   const names = (intake.requestedMappings || []).map(row => String(row.name || '').trim().toLowerCase()).filter(Boolean);
   const ranges = (intake.bacnetMappingReferences || []).map(ref => /^(\d+)(?:-(\d+))?$/.exec(ref.pages))
     .filter(Boolean).map(([, start, end]) => [Number(start), Number(end || start)]);
@@ -62,11 +62,12 @@ function selectPdfPages(pageTexts, intake = {}, budget = MAX_SOURCE_TEXT) {
   for (const page of pages) include(page);
   const kept = pages.filter(page => selected.has(page.number));
   const text = kept.map(page => page.text).join('\n\n');
-  if (!kept.some(page => page.text.includes('\n'))) {
+  if (!retainFullText && !kept.some(page => page.text.includes('\n'))) {
     throw Object.assign(new Error('No readable PDF page fits within the source text budget'), { code: 'PDF_PAGE_BUDGET_EXCEEDED' });
   }
   return {
     text,
+    ...(retainFullText ? { pdfCitationVersion: 1, pdfPageTexts: pages.map(page => page.text) } : {}),
     pdfSelection: {
       tableCandidates: pages.filter(page => page.score > 0).map(page => page.number),
       omittedPages: pages.filter(page => !selected.has(page.number)).map(page => page.number)

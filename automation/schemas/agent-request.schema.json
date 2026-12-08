@@ -95,13 +95,15 @@
           "required": ["preparedPath", "url", "type", "pages", "sha256"],
           "properties": {
             "preparedPath": { "type": "string", "const": ".profile-agent/input/official-document.txt" },
+            "pdfCitationVersion": { "type": "integer", "const": 1 },
+            "fullTextPath": { "type": "string", "const": ".profile-agent/input/official-document-pages.json" },
             "pdfSelection": {
               "type": "object",
               "additionalProperties": false,
               "required": ["tableCandidates", "omittedPages"],
               "properties": {
-                "tableCandidates": { "type": "array", "description": "Physical pages with protocol table signals. Cross-check omittedPages before citing a candidate.", "items": { "type": "integer", "minimum": 1 } },
-                "omittedPages": { "type": "array", "description": "Physical pages unavailable in the prepared text", "items": { "type": "integer", "minimum": 1 } }
+                "tableCandidates": { "type": "array", "description": "Physical pages with protocol table signals. Read the candidate in the first read or the full PDF text before citing it.", "items": { "type": "integer", "minimum": 1 } },
+                "omittedPages": { "type": "array", "description": "Physical pages omitted from the first read. When fullTextPath is present, search the archive for their readable text.", "items": { "type": "integer", "minimum": 1 } }
               }
             },
             "url": { "type": "string" },

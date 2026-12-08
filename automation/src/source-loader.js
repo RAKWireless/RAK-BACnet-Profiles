@@ -325,7 +325,7 @@ async function extractPdfText(buffer, intake) {
       error.code = 'OCR_UNSUPPORTED';
       throw error;
     }
-    return { ...selectPdfPages(pages, intake), type: 'pdf', pages: document.numPages };
+    return { ...selectPdfPages(pages, intake, MAX_SOURCE_TEXT, { retainFullText: true }), type: 'pdf', pages: document.numPages };
   } catch (error) {
     if (error.name !== 'InvalidPDFException') throw error;
     const missing = ['startxref', '%%EOF'].filter(marker => !buffer.includes(marker));

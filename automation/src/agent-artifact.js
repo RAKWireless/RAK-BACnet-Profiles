@@ -171,6 +171,8 @@ function sourceMetadata(source) {
   if (!source) return null;
   return {
     preparedPath: '.profile-agent/input/official-document.txt',
+    ...(source.pdfCitationVersion ? { pdfCitationVersion: source.pdfCitationVersion } : {}),
+    ...(source.pdfPageTexts ? { fullTextPath: '.profile-agent/input/official-document-pages.json' } : {}),
     ...(source.pdfSelection ? { pdfSelection: source.pdfSelection } : {}),
     url: source.url,
     type: source.type,
@@ -218,8 +220,10 @@ function prepareAgentInput(bundlePath, outputDirectory, options = {}) {
   const output = path.resolve(outputDirectory);
   fs.mkdirSync(output, { recursive: true });
   const officialDocumentPath = path.join(output, 'official-document.txt');
+  const fullTextPath = path.join(output, 'official-document-pages.json');
   const decoderPath = path.join(output, 'decoder.txt');
   fs.rmSync(officialDocumentPath, { force: true });
+  fs.rmSync(fullTextPath, { force: true });
   fs.rmSync(decoderPath, { force: true });
 
   const examples = (intake.uplinkExamples || []).map(({ fPort, explicitFPort, hex, measuredFields }) => ({
@@ -286,7 +290,8 @@ function prepareAgentInput(bundlePath, outputDirectory, options = {}) {
   };
   validateAgentRequest(request);
   writeJson(path.join(output, 'request.json'), request);
-  if (bundle.source && bundle.source.text) writeText(officialDocumentPath, scrubPII(bundle.source.text));
+  if (bundle.source) writeText(officialDocumentPath, scrubPII(bundle.source.text));
+  if (bundle.source?.pdfPageTexts) writeJson(fullTextPath, bundle.source.pdfPageTexts.map(page => scrubPII(page)));
   if (bundle.decoder && bundle.decoder.text) writeText(decoderPath, scrubPII(bundle.decoder.text));
   return request;
 }

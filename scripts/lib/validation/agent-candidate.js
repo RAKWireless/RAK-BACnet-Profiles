@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { validatePdfCitations } = require('../../../automation/src/pdf-citations');
 const { spawnSync } = require('child_process');
 const { loadYAML } = require('../yaml-parser');
 const { equivalentUnits, findDatatypeEntries, validateRequestedMapping } = require('./requested-mapping');
@@ -301,6 +302,7 @@ function candidateContractChecks({ profilePath, fixturePath, manifest, result, s
   const checks = {
     identity: validateIdentity(profilePath, fixturePath, manifest, sourceBundle.intake, result),
     fixtureContract: validateFixtureContract(fixture, result),
+    pdfCitations: validatePdfCitations(result.evidenceMatrix, sourceBundle.source),
     issueCoverage: validateIssueCoverage(sourceBundle.intake, fixture, profile, decodedCases),
     requestedMapping: validateRequestedMapping(profile, mappingRequest(sourceBundle.intake, result)),
     candidateStrict

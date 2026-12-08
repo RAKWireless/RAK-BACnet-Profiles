@@ -108,10 +108,21 @@ coordinates and adds physical `--- Page N ---` markers. Within the 120,000
 character budget it keeps whole pages, prioritizing existing page references,
 likely protocol tables and their neighbors. Column headers, encoded data rows
 and requested field names help locate tables without a page reference.
-`officialDocument.pdfSelection` lists candidate pages and omitted pages.
-Only the text in `official-document.txt` is available as evidence. The PDF
-size check for extractable text excludes page markers, and contact details are
-scrubbed before pages are fitted to the budget.
+`officialDocument.pdfSelection` lists candidate pages and pages omitted from
+the first read in `official-document.txt`. New PDF bundles retain all
+extractable, scrubbed page text in physical order. The prepared request names
+its archive in `officialDocument.fullTextPath`. When the first read lacks
+evidence, the Agent can use `node automation/src/pdf-lookup.js search "field words"`
+and `node automation/src/pdf-lookup.js read PAGE` to verify the original rows,
+units and footnotes. Both commands support pagination. Legacy bundles keep
+their original first-read-only evidence. For newly collected PDFs, the Agent
+can cite physical pages and content-line ranges in its evidence matrix. Clean
+validation copies the cited rows from the collected archive into the PR
+evidence table. Literal quotations must occur contiguously on the cited page
+after Unicode NFC and whitespace normalization. This check runs locally on
+the runner. It verifies the quotation; interpreting the cited column still
+requires the field and mode evidence. The PDF size check for extractable
+text excludes page markers.
 
 To replay the two real-manual extraction checks with network access, run
 `node automation/test/pdf-manual-regression.js`. It verifies the downloaded
