@@ -19,8 +19,8 @@ const {
 } = require('./agent-artifact');
 const { parseArgs, readJson, writeJson, writeText, appendGithubOutput } = require('./io');
 const { assertCollectionIssueSha } = require('./issue-sha');
-const { intakeComment, sourceFailureMarkdown, failureMarkdown, syncFailureMessage, automationMeta, preparePublish } = require('./status');
-const { serializeContractError, buildSourceBundle, buildSettledSourceBundle, normalizeSourceBundle } = require('./evidence-contract');
+const { intakeComment, syncFailureMessage, automationMeta, preparePublish } = require('./status');
+const { serializeContractError, buildSourceBundle, buildSettledSourceBundle } = require('./evidence-contract');
 
 function githubClient() {
   return new GitHubClient(process.env.GITHUB_REPOSITORY, process.env.GITHUB_TOKEN);
@@ -124,17 +124,15 @@ async function commandApplyIntake(args) {
   console.log(JSON.stringify({ issueNumber: intake.issueNumber, state: decision.state, cancelledRuns: cancelled }, null, 2));
 }
 
-async function commandCollectSource(args, client = githubClient()) {
+async function commandCollectSource(args) {
   const issueNumber = Number(args['issue-number']);
-  let intake;
+  const issue = await githubClient().getIssue(issueNumber);
+  const intake = parseIssue(issue, { allowExisting: args['allow-existing'] === true });
   let bundle;
   try {
-    const issue = await client.getIssue(issueNumber);
-    intake = parseIssue(issue, { allowExisting: args['allow-existing'] === true });
     assertCollectionIssueSha(intake.issueBodySha, args['expected-sha']);
     if (intake.status !== 'ready') {
-      const reasons = [...(intake.manualReasons || []), ...(intake.errors || [])];
-      const intakeError = new Error(`Issue is not ready for generation (${intake.status}). ${reasons.join('. ')}`.trim());
+      const intakeError = new Error(`Issue is not ready for generation: ${intake.status}: ${(intake.errors || []).join('; ')}`);
       intakeError.code = 'INTAKE_NOT_READY';
       throw intakeError;
     }
@@ -144,11 +142,6 @@ async function commandCollectSource(args, client = githubClient()) {
     ]);
     bundle = buildSettledSourceBundle(intake, sourceResult, decoderResult);
   } catch (caught) {
-    if (!intake) {
-      const error = serializeContractError(caught, { stage: 'intake', fallbackCode: 'INTAKE_UNAVAILABLE' });
-      appendGithubOutput('failure_message', sourceFailureMarkdown({ error }));
-      throw caught;
-    }
     bundle = buildSourceBundle({
       intake,
       error: serializeContractError(caught, { stage: 'intake' })
@@ -158,7 +151,6 @@ async function commandCollectSource(args, client = githubClient()) {
   appendGithubOutput('ready', !bundle.error && intake.status === 'ready' ? 'true' : 'false');
   appendGithubOutput('issue_body_sha', intake.issueBodySha || '');
   appendGithubOutput('error_code', bundle.error && bundle.error.code ? bundle.error.code : '');
-  if (bundle.error) appendGithubOutput('failure_message', sourceFailureMarkdown(bundle));
   console.log(JSON.stringify({
     issueNumber,
     issueBodySha: intake.issueBodySha,
@@ -246,13 +238,7 @@ async function commandRemoveShadowTargets(args) {
 }
 
 async function commandCaptureAgentOutput(args) {
-  let manifest;
-  try {
-    manifest = captureAgentOutput(args.result, args.request, args.output);
-  } catch (error) {
-    appendGithubOutput('failure_reason', serializeContractError(error).message);
-    throw error;
-  }
+  const manifest = captureAgentOutput(args.result, args.request, args.output);
   appendGithubOutput('status', manifest.status);
   appendGithubOutput('retryable', manifest.retryable ? 'true' : 'false');
   appendGithubOutput('issue_number', manifest.issueNumber || '');
@@ -270,7 +256,7 @@ async function commandRecordCaptureFailure(args) {
     issueNumber: request.issue.number,
     issueBodySha: request.issue.bodySha,
     retryable: true,
-    reason: process.env.PROFILE_CAPTURE_FAILURE_REASON || 'Agent output or changed paths violated the capture contract'
+    reason: 'Agent output or changed paths violated the capture contract'
   };
   writeJson(path.join(path.resolve(args.output), 'manifest.json'), manifest);
   appendGithubOutput('status', manifest.status);
@@ -297,22 +283,6 @@ async function commandApplyCandidate(args) {
   console.log(JSON.stringify({ applied: true, issueNumber: checked.manifest.issueNumber, patchSha256: checked.manifest.patchSha256 }, null, 2));
 }
 
-function failureSourceContext(bundlePath, manifest) {
-  if (!bundlePath || !fs.existsSync(bundlePath)) return null;
-  try {
-    const bundle = normalizeSourceBundle(readJson(bundlePath));
-    if (bundle.intake.issueNumber !== manifest.issueNumber || bundle.intake.issueBodySha !== manifest.issueBodySha) return null;
-    return {
-      type: bundle.source?.type || null,
-      pages: bundle.source?.pages || null,
-      fallback: bundle.sourceFallback.used ? bundle.sourceFallback : null
-    };
-  } catch {
-    // A missing or unreadable source artifact must not hide the candidate's diagnostic.
-    return null;
-  }
-}
-
 async function commandCandidateStatus(args) {
   const manifest = readJson(path.join(path.resolve(args.candidate), 'manifest.json'));
   let report;
@@ -322,37 +292,21 @@ async function commandCandidateStatus(args) {
       retryable: false,
       issueNumber: manifest.issueNumber,
       issueBodySha: manifest.issueBodySha,
-      checks: { evidence: { valid: false, code: manifest.blocker.code, errors: [manifest.blocker.message], warnings: [] } }
-    };
-  } else if (manifest.status === 'invalid-agent-output') {
-    report = {
-      valid: false,
-      retryable: manifest.retryable !== false,
-      issueNumber: manifest.issueNumber,
-      issueBodySha: manifest.issueBodySha,
-      error: manifest.reason || 'Agent output could not be captured',
-      checks: {}
+      checks: { evidence: { valid: false, errors: [manifest.blocker.message], warnings: [] } }
     };
   } else if (fs.existsSync(args.report)) {
     try {
       report = readJson(args.report);
-      if (typeof report?.valid !== 'boolean') throw new Error('Expected a boolean valid field');
     } catch (error) {
-      report = { valid: false, retryable: true, checks: {}, code: 'VALIDATION_REPORT_INVALID', error: `Validation report is invalid: ${error.message}` };
+      report = { valid: false, retryable: true, checks: {}, error: `Validation report is invalid: ${error.message}` };
     }
   } else {
-    report = { valid: false, retryable: true, checks: {}, code: 'VALIDATION_REPORT_MISSING', error: 'Validation report was not produced' };
-  }
-  const attempt = Number(args.attempt || 1);
-  if (!report.valid) {
-    report.retryable = report.retryable !== false && manifest.retryable !== false;
-    if (args['source-bundle']) report.sourceContext = failureSourceContext(args['source-bundle'], manifest);
+    report = { valid: false, retryable: true, checks: {}, error: 'Validation report was not produced' };
   }
   if (args.output) writeJson(args.output, report);
-  if (args['message-output']) syncFailureMessage(args['message-output'], manifest, report, attempt);
-  if (args['issue-feedback'] && !report.valid) appendGithubOutput('failure_message', failureMarkdown(manifest, report, attempt));
+  if (args['message-output']) syncFailureMessage(args['message-output'], manifest, report, Number(args.attempt || 1));
   appendGithubOutput('valid', report.valid ? 'true' : 'false');
-  appendGithubOutput('retryable', !report.valid && report.retryable ? 'true' : 'false');
+  appendGithubOutput('retryable', report.valid ? 'false' : (report.retryable === false || manifest.retryable === false ? 'false' : 'true'));
   appendGithubOutput('issue_number', manifest.issueNumber || '');
   console.log(JSON.stringify({ valid: report.valid, retryable: report.retryable, issueNumber: manifest.issueNumber }, null, 2));
 }
@@ -400,7 +354,8 @@ async function commandCancelIssueRuns(args) {
   console.log(JSON.stringify({ cancelled }, null, 2));
 }
 
-async function commandBuildStatus(args, client = githubClient()) {
+async function commandBuildStatus(args) {
+  const client = githubClient();
   const issueNumber = Number(args['issue-number']);
   if (args['expected-sha']) {
     const issue = await client.getIssue(issueNumber);
@@ -420,21 +375,14 @@ async function commandBuildStatus(args, client = githubClient()) {
   }[state];
   if (!label) throw new Error(`Unsupported build state: ${state}`);
   await client.setStateLabels(issueNumber, label);
-  let body;
   if (args.message) {
-    body = fs.existsSync(args.message) ? fs.readFileSync(args.message, 'utf8') : String(args.message);
+    const body = fs.existsSync(args.message) ? fs.readFileSync(args.message, 'utf8') : String(args.message);
+    await client.upsertComment(issueNumber, '<!-- profile-automation:build -->', body);
   } else if (args.reason) {
-    body = String(args.reason);
+    await client.upsertComment(issueNumber, '<!-- profile-automation:build -->', String(args.reason));
   } else if (args['pr-url']) {
-    body = `Profile Automation created or updated a Draft PR: ${args['pr-url']}\n\nPlease review the evidence matrix and required CI. The bot will never mark it ready, approve it, or merge it.`;
+    await client.upsertComment(issueNumber, '<!-- profile-automation:build -->', `Profile Automation created or updated a Draft PR: ${args['pr-url']}\n\nPlease review the evidence matrix and required CI. The bot will never mark it ready, approve it, or merge it.`);
   }
-  if (body === undefined) return;
-  const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
-  if (state === 'blocked' && GITHUB_SERVER_URL && GITHUB_REPOSITORY && GITHUB_RUN_ID) {
-    const runUrl = `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`;
-    body = `${body.trimEnd()}\n\n[View workflow run](${runUrl}${GITHUB_RUN_ATTEMPT ? `/attempts/${GITHUB_RUN_ATTEMPT}` : ''})`;
-  }
-  await client.upsertComment(issueNumber, '<!-- profile-automation:build -->', body);
 }
 
 async function commandAuthorizeReview(args) {
@@ -553,11 +501,7 @@ async function main() {
   await commands[command](args);
 }
 
-if (require.main === module) {
-  main().catch(error => {
-    console.error(error.stack || error.message);
-    process.exit(1);
-  });
-}
-
-module.exports = { commandBuildStatus, commandCollectSource };
+main().catch(error => {
+  console.error(error.stack || error.message);
+  process.exit(1);
+});

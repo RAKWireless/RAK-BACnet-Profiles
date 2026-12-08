@@ -25,33 +25,6 @@ non-null. An absent official document is an intentional evidence state, not a
 missing file to reconstruct from the decoder. Never cite decoder content as an
 official document.
 
-For a PDF, `official-document.txt` is the first read. When a requested
-field, command, mode, unit or conversion still lacks evidence and
-`request.evidence.officialDocument.fullTextPath` is present, search the
-prepared full text before editing or reporting missing evidence:
-
-```sh
-node automation/src/pdf-lookup.js search "field name or command"
-node automation/src/pdf-lookup.js read PAGE
-```
-
-Use field words and alternate names from the request or manual. Search results
-give physical pages and matched lines. Read the matching page and relevant
-continuation or footnote pages to verify the field, mode and unit together.
-Both commands accept an optional offset returned by the preceding lookup.
-When the request marks the PDF with `pdfCitationVersion: 1`, fill each
-PDF-backed evidence matrix row's `officialDocument` with an array of source
-locations. Prefer `{"page":7,"startLine":3,"endLine":4}` (illustrative).
-Search results include a 1-based content line; the page marker is excluded.
-Preview a range with `node automation/src/pdf-lookup.js quote PAGE FIRST_LINE LAST_LINE`.
-The validator copies those exact source lines into the review evidence.
-Cite separate ranges for a header and nonadjacent value or unit rows.
-Alternatively provide `{"page":7,"quote":"exact contiguous text"}`.
-Case, punctuation, column order and symbols must match; whitespace may vary.
-Each excerpt can contain up to 1000 characters. A row supported solely by
-decoder or payload evidence may leave this column null.
-Cite only evidence actually read. Legacy bundles may have only the first read.
-
 Read known files directly. Never enumerate a whole Skill, contract, prepared
 input, or repository file with `path:line:content` output. In particular, do
 not run the empty-pattern command `rg -n --no-heading ''`, a broad `grep -n`,

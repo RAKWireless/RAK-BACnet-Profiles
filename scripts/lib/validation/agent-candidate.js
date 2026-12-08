@@ -2,11 +2,9 @@
 
 const fs = require('fs');
 const path = require('path');
-const { validatePdfCitations } = require('../../../automation/src/pdf-citations');
 const { spawnSync } = require('child_process');
 const { loadYAML } = require('../yaml-parser');
-const { equivalentUnits, findDatatypeEntries, validateRequestedMapping } = require('./requested-mapping');
-const { isWritableMapping } = require('./profile-semantics');
+const { validateRequestedMapping } = require('./requested-mapping');
 const { validateStrictFixtureRobustnessDetails } = require('./test-fixture');
 const { firstDifference, boundedExpectedActual } = require('./diagnostics');
 const { runGeneratedProfileCI } = require('../../run-profile-ci');
@@ -118,94 +116,7 @@ function validateFixtureContract(fixture, result) {
   return check(errors.length === 0, errors, warnings, failures);
 }
 
-function checkDownlinkExample(example, objectName, cases, profile, errors, failures) {
-  const command = example.command || example.hex;
-  const detail = { testCase: command, payload: example.hex, fPort: example.fPort, value: example.value };
-  const matches = cases.filter(testCase => (
-    (!example.hex || String(testCase.expectedBytes || '').replace(/[^0-9A-Fa-f]/g, '').toUpperCase() === example.hex) &&
-    (example.fPort == null || testCase.expectedFPort === example.fPort) &&
-    (example.value == null || testCase.value === example.value)
-  ));
-  if (objectName) {
-    detail.bacnetObject = objectName;
-    const entries = findDatatypeEntries(profile, objectName);
-    if (entries.length !== 1) {
-      const reason = entries.length ? `matches multiple datatype channels (${entries.map(([key]) => key).join(', ')})` : 'is missing from datatype';
-      addFailure(errors, failures, 'ISSUE_DOWNLINK_OBJECT_UNRESOLVED', 'issueCoverage',
-        `Downlink '${command}': BACnet object '${objectName}' ${reason}`, {
-          ...detail, field: 'datatype',
-          rule: 'A named downlink object must identify a unique datatype entry',
-          hint: `Declare one writable datatype channel named '${objectName}' as requested in the Issue`
-        });
-      return;
-    }
-    const [key, config] = entries[0];
-    const channel = Number(key);
-    detail.channel = channel;
-    if (!isWritableMapping(config)) {
-      addFailure(errors, failures, 'ISSUE_DOWNLINK_OBJECT_NOT_WRITABLE', 'issueCoverage',
-        `Downlink '${command}': BACnet object '${objectName}' on channel ${channel} is read-only`, {
-          ...detail, field: 'datatype',
-          rule: 'A named downlink object must be writable',
-          hint: 'Check the requested mapping and its documented write fPort'
-        });
-      return;
-    }
-    if (matches.some(testCase => testCase.channel === channel)) return;
-    if (matches.length && (example.hex || example.fPort != null || example.value != null)) {
-      const channels = [...new Set(matches.map(testCase => testCase.channel))].sort((a, b) => a - b);
-      addFailure(errors, failures, 'ISSUE_DOWNLINK_CHANNEL_MISMATCH', 'issueCoverage',
-        `Downlink '${command}' for '${objectName}' expects channel ${channel}, but matching fixture cases use ${channels.join(', ')}`, {
-          ...detail, field: 'downlinkTestCases.channel',
-          difference: { path: 'channel', expected: channel, actual: channels.length === 1 ? channels[0] : channels },
-          rule: 'The Issue downlink vector must be tested on the channel of its named BACnet object',
-          hint: `Test the documented encoding of '${command}' on channel ${channel} for '${objectName}'`
-        });
-      return;
-    }
-  } else if (matches.length) return;
-
-  const target = objectName ? ` for '${objectName}' on channel ${detail.channel}` : '';
-  addFailure(errors, failures, 'ISSUE_DOWNLINK_NOT_COVERED', 'issueCoverage',
-    `Issue downlink is not covered by the fixture: ${command}${target}`, {
-      ...detail, field: 'downlinkTestCases',
-      rule: 'The fixture must exercise the requested downlink and preserve every supplied vector field',
-      hint: `Add an executable downlink test case${target} using the documented encoding and all supplied vector fields`
-    });
-}
-
-function measuredFieldFailures(example, decodedCase) {
-  const failures = [];
-  for (const field of example.measuredFields) {
-    const row = decodedCase.rows.find(item => item?.name === field.name);
-    let difference;
-    if (!row) {
-      difference = { path: 'name', expected: field.name, actual: null };
-    } else if (field.value !== row.value) {
-      difference = { path: 'value', expected: field.value, actual: row.value };
-    } else if (field.unit !== undefined && !equivalentUnits(field.unit, row.unit)) {
-      difference = { path: 'unit', expected: field.unit, actual: row.unit ?? null };
-    } else {
-      continue;
-    }
-    const snapshots = boundedExpectedActual(difference.expected, difference.actual);
-    failures.push({
-      code: row ? 'ISSUE_UPLINK_MEASUREMENT_MISMATCH' : 'ISSUE_UPLINK_MEASURED_FIELD_MISSING',
-      checkPath: 'issueCoverage',
-      message: row
-        ? `Decoded ${difference.path} for '${field.name}' differs from the Issue measurement`
-        : `Decoded output is missing the field '${field.name}' measured in the Issue`,
-      testCase: decodedCase.name, payload: example.hex, fPort: decodedCase.fPort, field: field.name,
-      channel: row?.channel,
-      difference: { path: difference.path, expected: snapshots.expected, actual: snapshots.actual },
-      rule: 'One decoded uplink must reproduce all supplied readings for the payload and its known fPort',
-      hint: 'Check the field mapping, units, scale and payload against the Issue reading and protocol evidence'
-    });
-  }
-  return failures;
-}
-
-function validateIssueCoverage(intake, fixture, profile, decodedCases = []) {
+function validateIssueCoverage(intake, fixture) {
   const errors = [];
   const failures = [];
   const fixtureCases = fixture.testCases || [];
@@ -238,31 +149,24 @@ function validateIssueCoverage(intake, fixture, profile, decodedCases = []) {
         rule: 'Every explicit Issue fPort must be reproduced by a matching fixture test case',
         hint: `Test this payload with fPort ${example.fPort} and keep the fixed policy consistent`
       });
-      continue;
     }
-    if (!example.measuredFields?.length) continue;
-    // With no Issue fPort, one execution must satisfy the entire set of readings.
-    const candidates = decodedCases.filter(item => item.hex === example.hex &&
-      (example.fPort == null || item.fPort === example.fPort));
-    if (!candidates.length) {
-      addFailure(errors, failures, 'ISSUE_UPLINK_MEASUREMENT_UNVERIFIED', 'issueCoverage',
-        `No decoded result is available for the measured Issue payload ${example.hex}`, {
-          payload: example.hex, fPort: example.fPort, field: 'measuredFields',
-          rule: 'Measured fields require an executed fixture case for the payload and its known fPort',
-          hint: 'Check the fixture port and resolve any codec execution or fixture schema errors'
-        });
-      continue;
-    }
-    const closest = candidates.map(item => measuredFieldFailures(example, item))
-      .sort((left, right) => left.length - right.length)[0];
-    failures.push(...closest);
-    errors.push(...closest.map(failure => failure.message));
   }
   const downlinkCases = fixture.downlinkTestCases || [];
-  for (const example of intake.downlinkExamples || []) {
-    const objectName = intake.downlinkEvidenceStatus !== 'not-requested' && example.bacnetObject;
-    if (example.complete === true || (objectName && example.command)) {
-      checkDownlinkExample(example, objectName, downlinkCases, profile, errors, failures);
+  for (const example of (intake.downlinkExamples || []).filter(item => item.complete === true)) {
+    const matches = downlinkCases.filter(testCase => (
+      String(testCase.expectedBytes || '').replace(/[^0-9A-Fa-f]/g, '').toUpperCase() === example.hex &&
+      testCase.expectedFPort === example.fPort &&
+      testCase.value === example.value
+    ));
+    if (matches.length === 0) {
+      addFailure(errors, failures, 'ISSUE_DOWNLINK_NOT_COVERED', 'issueCoverage', `Issue downlink is not covered by the fixture: ${example.command || example.hex}`, {
+        payload: example.hex,
+        fPort: example.fPort,
+        value: example.value,
+        field: 'downlinkTestCases',
+        rule: 'Every complete Issue downlink example must appear in the strict fixture',
+        hint: 'Add a downlink test case with this exact numeric value, fPort, and normalized expected payload'
+      });
     }
   }
   return check(errors.length === 0, errors, [], failures);
@@ -289,23 +193,12 @@ function mappingRequest(intake, result) {
 function candidateContractChecks({ profilePath, fixturePath, manifest, result, sourceBundle }) {
   const profile = loadYAML(profilePath);
   const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
-  const measuredPayloads = new Set((sourceBundle.intake.uplinkExamples || [])
-    .filter(example => example.measuredFields?.length).map(example => example.hex));
-  const decodedCases = [];
-  function captureMeasuredCase(testCase, decoded) {
-    const hex = testCase.input.replace(/[\s-]/g, '').toUpperCase();
-    if (measuredPayloads.has(hex)) decodedCases.push({
-      hex, fPort: testCase.fPort, name: testCase.name, rows: Array.isArray(decoded?.data) ? decoded.data : []
-    });
-  }
-  const candidateStrict = runGeneratedProfileCI(profilePath, fixturePath, measuredPayloads.size ? captureMeasuredCase : undefined);
   const checks = {
     identity: validateIdentity(profilePath, fixturePath, manifest, sourceBundle.intake, result),
     fixtureContract: validateFixtureContract(fixture, result),
-    pdfCitations: validatePdfCitations(result.evidenceMatrix, sourceBundle.source),
-    issueCoverage: validateIssueCoverage(sourceBundle.intake, fixture, profile, decodedCases),
+    issueCoverage: validateIssueCoverage(sourceBundle.intake, fixture),
     requestedMapping: validateRequestedMapping(profile, mappingRequest(sourceBundle.intake, result)),
-    candidateStrict
+    candidateStrict: runGeneratedProfileCI(profilePath, fixturePath)
   };
   return { checks, valid: Object.values(checks).every(item => item.valid) };
 }
@@ -350,7 +243,6 @@ function failurePriority(failure) {
   ].includes(failure.checkPath)) return 0;
   if (failure.checkPath === 'identity') return 1;
   if (failure.checkPath === 'fixtureContract' || failure.code === 'FIXTURE_STRICT_REQUIRED' || failure.code === 'FIXTURE_FPORT_POLICY_MISMATCH') return 2;
-  if (failure.code === 'ISSUE_UPLINK_MEASUREMENT_UNVERIFIED') return 8;
   if (failure.checkPath === 'issueCoverage') return 3;
   if (failure.code === 'FIXTURE_EXPECTED_OUTPUT_MISMATCH' || failure.code === 'FIXTURE_EXPECTED_BYTES_MISMATCH') return 4;
   if (failure.checkPath === 'requestedMapping') return 5;
@@ -394,7 +286,7 @@ function repairFailures(report) {
   for (const failure of collected) {
     const checkPath = ALLOWED_CHECK_PATH_SET.has(failure.checkPath) ? failure.checkPath : 'validation';
     const normalized = { ...failure, checkPath };
-    const key = ['code', 'checkPath', 'testCase', 'payload', 'field', 'bacnetObject', 'value', 'fPort']
+    const key = ['code', 'checkPath', 'testCase', 'payload', 'field']
       .map(field => String(normalized[field] ?? ''))
       .join('\u0000');
     if (!unique.has(key)) unique.set(key, normalized);

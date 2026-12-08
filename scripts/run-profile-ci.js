@@ -19,7 +19,7 @@ function defaultFixturePath(profilePath) {
   return path.join(path.dirname(profilePath), 'tests', `${basename}.test.json`);
 }
 
-function runGeneratedProfileCI(profilePath, fixturePath = defaultFixturePath(profilePath), onUplinkDecoded) {
+function runGeneratedProfileCI(profilePath, fixturePath = defaultFixturePath(profilePath)) {
   const report = { profile: profilePath, fixture: fixturePath, valid: true, checks: {} };
   const yamlCheck = validateYAMLSyntax(profilePath);
   report.checks.yaml = yamlCheck;
@@ -39,7 +39,7 @@ function runGeneratedProfileCI(profilePath, fixturePath = defaultFixturePath(pro
   report.checks.fixture = !executable
     ? { valid: false, errors: ['Fixture execution was skipped because the codec did not pass static validation'], warnings: [] }
     : (fs.existsSync(fixturePath)
-      ? validateTestFixture(profilePath, fixturePath, onUplinkDecoded)
+      ? validateTestFixture(profilePath, fixturePath)
       : { valid: false, errors: [`Missing committed test fixture: ${fixturePath}`], warnings: [] });
 
   report.valid = Object.values(report.checks).every(check => check.valid);

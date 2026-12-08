@@ -191,8 +191,6 @@ jobs:
 
       - name: Preserve a bounded capture failure result
         if: always() && steps.capture.outcome == 'failure'
-        env:
-          PROFILE_CAPTURE_FAILURE_REASON: ${{ steps.capture.outputs.failure_reason }}
         run: node automation/src/cli.js record-capture-failure --request .profile-agent/input/request.json --output automation/.work/candidate
 
       - uses: actions/upload-artifact@v7

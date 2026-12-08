@@ -29,14 +29,6 @@ function validateWith(validator, value, label) {
 }
 
 function assertSourceBundleSemantics(bundle) {
-  const source = bundle.source;
-  if (source?.pdfCitationVersion && !source.pdfPageTexts) throw new Error('PDF citations require archived page text');
-  if (source?.pdfPageTexts && (source.type !== 'pdf' || source.pdfPageTexts.length !== source.pages)) {
-    throw new Error('The full PDF text must have one entry per physical page');
-  }
-  if (source && !source.text && !source.pdfPageTexts?.some(page => /\n\s*\S/u.test(page))) {
-    throw new Error('An empty first read requires readable full PDF text');
-  }
   const expectedAttemptStatus = bundle.source ? 'succeeded' : bundle.sourceError ? 'failed' : 'not-attempted';
   if (bundle.officialDocumentAttempt.status !== expectedAttemptStatus) {
     throw new Error(`Source bundle officialDocumentAttempt.status must be ${expectedAttemptStatus}`);
@@ -64,10 +56,6 @@ function assertSourceBundleSemantics(bundle) {
 
 function assertAgentRequestSemantics(request) {
   const evidence = request.evidence;
-  if (evidence.officialDocument?.pdfCitationVersion && !evidence.officialDocument.fullTextPath) throw new Error('PDF citations require a full PDF text path');
-  if (evidence.officialDocument?.fullTextPath && evidence.officialDocument.type !== 'pdf') {
-    throw new Error('Only a PDF may provide a full PDF text path');
-  }
   if (evidence.officialDocument && evidence.officialDocumentAttempt.status !== 'succeeded') {
     throw new Error('Agent request official document requires a succeeded official source attempt');
   }

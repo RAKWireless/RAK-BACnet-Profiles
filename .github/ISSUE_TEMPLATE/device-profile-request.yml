@@ -70,13 +70,11 @@ body:
     id: uplink-data
     attributes:
       label: Uplink Data Examples
-      description: |
-        Provide hexadecimal examples from 2–3 scenarios and include the real fPort when known. If it is unknown, leave it out. Automation can use a payload-driven decoder when the protocol is independent of fPort.
-        To record a numeric reading, add a "Measured:" line immediately below its payload. Use the BACnet field name from your mapping and an optional unit. Repeat the line for other measured fields.
+      description: Provide hexadecimal examples of device uplink data (at least 2-3 different scenarios). Include the real fPort when known. If it is unknown, leave it out rather than guessing; automation may use payload-driven ignored mode when the protocol evidence does not depend on fPort.
       placeholder: |
-        fPort 3: 12 00 03 01 20 06 00 00 11 62 49 00 50 55 00 00 00 00
-        Measured: Flow Rate = 0.6 L/min
-        fPort 3: 13 24 03 00 B0 00
+        fPort 10: 01 02 64 00 C8 01 90 00
+        fPort 10: 00 03 5A 00 FA 02 10 00
+        fPort 12: 01 00 3C
       render: text
     validations:
       required: true
@@ -121,7 +119,7 @@ body:
       label: Downlink Command Examples (Only if Downlink Support is Yes)
       description: |
         If the device supports downlink, provide at least one known payload for every writable BACnet command, or cite the exact official-manual page or section that defines it.
-        Use one block per control value. In "BACnet object", enter the parameter name from BACnet Object Mapping Requirements. Include the command, LoRaWAN fPort (1-254), numeric control value, expected hexadecimal payload when known, allowed values/range when known, and the evidence source.
+        Use one block per control value. Include the command, matching BACnet object, LoRaWAN fPort (1-254), numeric control value, expected hexadecimal payload when known, allowed values/range when known, and the evidence source.
       placeholder: |
         Command: Set Power ON
         BACnet object: Set Power

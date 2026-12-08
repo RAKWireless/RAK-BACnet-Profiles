@@ -5,7 +5,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { WORKSPACE_ROOT } = require('./config');
 const { scrubPII } = require('./pii-scrubber');
-const { analyzeRequestedMappings, equivalentUnits } = require('../../scripts/lib/validation/requested-mapping');
+const { analyzeRequestedMappings } = require('../../scripts/lib/validation/requested-mapping');
 
 const FIELD_LABELS = {
   vendor: 'Device Vendor',
@@ -67,60 +67,22 @@ function normalizeMarkdownLine(value) {
   return String(value || '').replace(/[*_`~]/g, ' ');
 }
 
-const MEASURED_LINE = /^\s*(?:[-*]\s+)?Measured\s*:\s*(.*)$/i;
-
-function addMeasuredField(example, text, errors) {
-  if (!example) {
-    errors.push('Place each Measured: line immediately below one uplink payload or its other measurements');
-    return;
-  }
-  const match = text.match(/^([^=]+?)\s*=\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(?:\s+(.+?))?\s*$/i);
-  const name = match && scrubPII(match[1].trim());
-  if (!name || !Number.isFinite(Number(match[2]))) {
-    errors.push(`Invalid measurement on payload ${example.hex}. Use "Measured: BACnet field name = numeric value" with an optional unit`);
-    return;
-  }
-  const value = Number(match[2]);
-  const unit = match[3] && scrubPII(match[3].trim());
-  const fields = example.measuredFields ??= [];
-  const prior = fields.find(field => field.name === name);
-  if (!prior) {
-    fields.push(unit ? { name, value, unit } : { name, value });
-  } else if (prior.value !== value || (prior.unit && unit && !equivalentUnits(prior.unit, unit))) {
-    errors.push(`Conflicting measurements for '${name}' on payload ${example.hex}. Check the values, units and fPort`);
-  } else if (unit) {
-    prior.unit = unit;
-  }
-}
-
-function extractUplinkExamples(value, errors = []) {
+function extractUplinkExamples(value) {
   const examples = [];
   const lines = String(value || '').split(/\r?\n/);
   const declaredPorts = new Set();
   for (const line of lines) {
-    if (MEASURED_LINE.test(line)) continue;
     const match = normalizeMarkdownLine(line).match(PORT_EXPRESSION);
     if (match) declaredPorts.add(Number(match[1]));
   }
   let currentPort = null;
-  let headingPort = null;
-  let measuredExample = null;
-  for (const [index, line] of lines.entries()) {
-    const measurement = line.match(MEASURED_LINE);
-    if (measurement) {
-      addMeasuredField(measuredExample, measurement[1], errors);
-      continue;
-    }
-    measuredExample = null;
-    const lineExamples = new Set();
+  for (const line of lines) {
     const normalizedLine = normalizeMarkdownLine(line);
     const portMatch = normalizedLine.match(PORT_EXPRESSION);
     if (portMatch) currentPort = Number(portMatch[1]);
-    let assignedPort = currentPort === null && declaredPorts.size === 1
+    const assignedPort = currentPort === null && declaredPorts.size === 1
       ? [...declaredPorts][0]
       : currentPort;
-    // A reading may inherit a port heading, but never a different payload's inline port.
-    if (!portMatch && MEASURED_LINE.test(lines[index + 1] || '')) assignedPort = headingPort;
     const payloadLine = normalizedLine.replace(PORT_EXPRESSION, ' ');
     const spaced = payloadLine.match(/(?:\b[0-9A-Fa-f]{2}[\s:-]+){1,}[0-9A-Fa-f]{2}\b/g) || [];
     const compact = payloadLine.match(/\b[0-9A-Fa-f]{4,}\b/g) || [];
@@ -129,16 +91,15 @@ function extractUplinkExamples(value, errors = []) {
       const byteLength = hex.length / 2;
       const pureHexLine = /^\s*(?:(?:0x)?[0-9A-Fa-f]{2}[\s:-]*){2,}\s*$/.test(normalizedLine);
       const looksLikeExample = Boolean(portMatch) || pureHexLine || /example|payload|uplink|hex|bytes?|пример|示例|例/i.test(line) || byteLength >= 6;
-      if (!looksLikeExample || hex.length < 4 || hex.length % 2 !== 0) continue;
-      let example = examples.find(item => item.hex === hex && item.fPort === assignedPort);
-      if (!example) {
-        example = { fPort: assignedPort, explicitFPort: Number.isInteger(assignedPort), hex, sourceLine: scrubPII(line.trim()) };
-        examples.push(example);
+      if (looksLikeExample && hex.length >= 4 && hex.length % 2 === 0 && !examples.some(item => item.hex === hex && item.fPort === assignedPort)) {
+        examples.push({
+          fPort: assignedPort,
+          explicitFPort: Number.isInteger(assignedPort),
+          hex,
+          sourceLine: scrubPII(line.trim())
+        });
       }
-      lineExamples.add(example);
     }
-    if (lineExamples.size === 1) [measuredExample] = lineExamples;
-    if (portMatch) headingPort = lineExamples.size === 0 ? currentPort : null;
   }
   return examples;
 }
@@ -186,7 +147,6 @@ function extractDownlinkExamples(value) {
     };
     const duplicate = examples.some(example => (
       example.command === normalized.command &&
-      example.bacnetObject === normalized.bacnetObject &&
       example.fPort === normalized.fPort &&
       example.value === normalized.value &&
       example.hex === normalized.hex
@@ -296,7 +256,7 @@ function parseIssue(issue, options = {}) {
     errors.push(`Product Manual/Datasheet Link is invalid: ${error.message}`);
   }
 
-  const uplinkExamples = extractUplinkExamples(field(sections, 'uplinkData'), errors);
+  const uplinkExamples = extractUplinkExamples(field(sections, 'uplinkData'));
   if (uplinkExamples.length === 0) errors.push('At least one hexadecimal uplink example is required');
   if (uplinkExamples.length > 20) errors.push('At most 20 uplink examples can be processed automatically');
   if (uplinkExamples.some(example => example.hex.length / 2 > 255)) {
