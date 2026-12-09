@@ -26,10 +26,13 @@
         "type": { "type": "string", "enum": ["pdf", "html", "text"] },
         "pages": { "type": ["integer", "null"], "minimum": 1 },
         "sha256": { "type": ["string", "null"] },
-        "text": { "type": "string", "minLength": 1 }
+        "text": { "type": "string" },
+        "pdfCitationVersion": { "type": "integer", "const": 1 },
+        "pdfPageTexts": { "type": "array", "minItems": 1, "items": { "type": "string" } }
       }
     },
     "officialDocumentAttempt": { "$ref": "#/definitions/officialDocumentAttempt" },
+    "reviewedMapping": { "type": "object", "required": ["pullRequest", "mergeCommit", "sourceSha256", "rows"] },
     "sourceError": { "$ref": "#/definitions/nullableError" },
     "sourceFallback": { "$ref": "#/definitions/fallback" },
     "decoder": { "type": ["object", "null"] },

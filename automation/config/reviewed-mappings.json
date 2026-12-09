@@ -1,0 +1,23 @@
+[
+  {
+    "vendor": "Eddy-Solutions",
+    "model": "H20-V3",
+    "sourceSha256": "cc69eaeb11bea043d32f2f92f652a8bb8d1a890c435ee0cc117ee373c5d7e768",
+    "sourceCollection": "https://github.com/RAKWireless/RAK-BACnet-Profiles/actions/runs/34803436304/job/103850586979",
+    "mappingSha256": "70b086c61cbb164aa8d62e1519a30dfd807504911778511dc3f258e1a7f241f3",
+    "repository": "RAKWireless/RAK-BACnet-Profiles",
+    "pullNumber": 44,
+    "mergeCommit": "94e8bb0b5ef51298cf36b69890899f7eb61300aa",
+    "unmeasuredIssueBodySha": "e9ddff537637fca42a8a5cc375e63d9ff209538b82486da199859eb1e0555475",
+    "readback": {
+      "reportedField": "Get Report Period",
+      "writableField": "Set Report Period",
+      "fPort": 3,
+      "selectorByte": 0,
+      "reportTypes": [0, 3],
+      "source": "https://github.com/RAKWireless/RAK-BACnet-Profiles/blob/94e8bb0b5ef51298cf36b69890899f7eb61300aa/profiles/Eddy-Solutions/Eddy-Solutions-H20-V3.yaml#L50-L67"
+    },
+    "fields": ["Leak Alert", "Leak Clear", "Get Report Period"],
+    "rowsSha256": "7900a77e4bc8ef79ee848144c90b143a0a9006e28de028ef1288caf4083609dd"
+  }
+]

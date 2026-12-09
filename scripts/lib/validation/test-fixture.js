@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const Ajv = require('ajv');
 const { loadYAML } = require('../yaml-parser');
-const { hexToBytes } = require('../hex-converter');
+const { hexToBytes, bytesToHex } = require('../hex-converter');
 const { testDecode, testEncode } = require('../../test-codec');
 const { isWritableMapping, validateDecodedData } = require('./profile-semantics');
 const { firstDifference, boundedExpectedActual } = require('./diagnostics');
@@ -48,7 +48,7 @@ function validateStrictFixtureRobustnessDetails(fixture, checkPath = 'candidateS
       message,
       field: 'robustness.checkTruncation',
       rule: 'Strict generated fixtures must enable truncation checks',
-      hint: 'Set robustness.checkTruncation to true and make the codec fail closed on every truncated payload'
+      hint: 'Set robustness.checkTruncation to true and make the codec fail closed on incomplete frames'
     });
   }
   if (!fixture.robustness || fixture.robustness.checkFuzz !== true) {
@@ -70,9 +70,16 @@ function validateStrictFixtureRobustness(fixture) {
   return validateStrictFixtureRobustnessDetails(fixture).errors;
 }
 
+function isDocumentedCompletePacket(testCase) {
+  return Boolean(testCase.citation) && Array.isArray(testCase.expectedOutput);
+}
+
 function validateResult(profile, testCase, result, valueOptions = {}, failureOptions = {}) {
   const errors = [];
   if (!result || typeof result !== 'object' || Array.isArray(result)) return ['decodeUplink must return an object'];
+  if (isDocumentedCompletePacket(testCase) && (!Array.isArray(result.data) || Object.hasOwn(result, 'errors'))) {
+    errors.push('A documented complete packet must return a data array and omit errors');
+  }
   if (result.data !== undefined && !Array.isArray(result.data)) errors.push('decodeUplink.data must be an array when present');
   if (valueOptions.requireCanonicalReturn === true && Object.prototype.hasOwnProperty.call(result, 'errors')) {
     if (!Array.isArray(result.errors) || result.errors.length === 0 || result.errors.some(error => typeof error !== 'string' || error.length === 0)) {
@@ -112,14 +119,17 @@ function validateResult(profile, testCase, result, valueOptions = {}, failureOpt
   return errors;
 }
 
-function validateTruncation(profile, testCase, valueOptions) {
+function validateTruncation(profile, testCase, valueOptions, documentedPackets) {
   const errors = [];
   const bytes = hexToBytes(testCase.input);
+  const hex = bytesToHex(bytes, '');
   const lengths = new Set();
   for (let length = 0; length < Math.min(bytes.length, 32); length += 1) lengths.add(length);
   for (let length = Math.max(0, bytes.length - 32); length < bytes.length; length += 1) lengths.add(length);
   for (const length of [...lengths].sort((a, b) => a - b)) {
-    const truncated = bytes.slice(0, length).map(byte => byte.toString(16).padStart(2, '0')).join('');
+    const truncated = hex.slice(0, length * 2);
+    // The standalone fixture case checks these exact bytes and port against its expected output.
+    if (documentedPackets.has(`${testCase.fPort}:${truncated}`)) continue;
     try {
       const result = testDecode(profile.codec, testCase.fPort, truncated);
       const truncatedCase = { ...testCase };
@@ -346,7 +356,7 @@ function validateStrictDownlinkFailures(profile, downlinkCases) {
   return errors;
 }
 
-function validateTestFixture(profilePath, fixturePath) {
+function validateTestFixture(profilePath, fixturePath, onUplinkDecoded) {
   const profile = loadYAML(profilePath);
   const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
   const errors = [];
@@ -377,6 +387,9 @@ function validateTestFixture(profilePath, fixturePath) {
     ...fixture.testCases.map(testCase => testCase.fPort),
     ...((fixture.fPortPolicy && fixture.fPortPolicy.mode === 'fixed' && fixture.fPortPolicy.ports) || [])
   ]);
+  const documentedPackets = new Set(fixture.testCases
+    .filter(isDocumentedCompletePacket)
+    .map(testCase => `${testCase.fPort}:${bytesToHex(hexToBytes(testCase.input), '')}`));
 
   const expectedProfile = path.basename(profilePath, path.extname(profilePath));
   if (fixture.profile !== expectedProfile) errors.push(`Fixture profile '${fixture.profile}' must equal '${expectedProfile}'`);
@@ -392,6 +405,7 @@ function validateTestFixture(profilePath, fixturePath) {
     const testFailures = [];
     try {
       const first = testDecode(profile.codec, testCase.fPort, testCase.input);
+      onUplinkDecoded?.(testCase, first);
       const second = testDecode(profile.codec, testCase.fPort, testCase.input);
       if (!deepEqual(first, second)) testErrors.push('Decoder output is not deterministic');
       testErrors.push(...validateResult(profile, testCase, first, valueOptions, {
@@ -400,7 +414,7 @@ function validateTestFixture(profilePath, fixturePath) {
       }));
       for (const item of first.data || []) observedChannels.add(item.channel);
       if ((fixture.robustness && fixture.robustness.checkTruncation) !== false) {
-        testErrors.push(...validateTruncation(profile, testCase, valueOptions));
+        testErrors.push(...validateTruncation(profile, testCase, valueOptions, documentedPackets));
       }
       if ((fixture.robustness && fixture.robustness.checkUnknownFPort) !== false) {
         if (fixture.fPortPolicy && fixture.fPortPolicy.mode === 'agnostic') {

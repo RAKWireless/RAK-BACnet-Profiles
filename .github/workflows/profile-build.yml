@@ -101,6 +101,7 @@ jobs:
     outputs:
       ready: ${{ steps.collect.outputs.ready }}
       issue_body_sha: ${{ steps.collect.outputs.issue_body_sha }}
+      failure_message: ${{ steps.collect.outputs.failure_message }}
       source_artifact: profile-source-${{ inputs.issue_number }}-${{ inputs.issue_body_sha }}
     steps:
       - uses: actions/checkout@v7
@@ -237,6 +238,7 @@ jobs:
     outputs:
       pull_request_url: ${{ steps.pull_request.outputs.pull-request-url }}
       pull_request_number: ${{ steps.pull_request.outputs.pull-request-number }}
+      failure_message: ${{ steps.revalidation_feedback.outputs.failure_message }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -282,6 +284,7 @@ jobs:
       - name: Apply the allowlisted patch to a second fresh checkout
         run: node automation/src/cli.js apply-candidate --candidate automation/.work/selected --expected-sha "${{ needs.collect.outputs.issue_body_sha }}"
       - name: Repeat clean-room validation before publication
+        id: revalidate
         run: |
           mkdir -p automation/.work/publish-validation
           docker run --rm \
@@ -298,6 +301,13 @@ jobs:
             node:24-alpine \
             sh -c 'cp -R /source/. /work/repo && cd /work/repo && node scripts/validate-agent-candidate.js --candidate automation/.work/selected --source-bundle automation/.work/source/source-bundle.json' \
             > automation/.work/publish-validation/report.json
+      - name: Capture the publication validation diagnostic
+        id: revalidation_feedback
+        if: failure() && steps.revalidate.outcome == 'failure'
+        run: >-
+          node automation/src/cli.js candidate-status --candidate automation/.work/selected
+          --source-bundle automation/.work/source/source-bundle.json --report automation/.work/publish-validation/report.json
+          --attempt "${{ needs.validate_2.outputs.valid == 'true' && '2' || '1' }}" --issue-feedback
       - name: Regenerate and validate registry deterministically
         run: |
           node scripts/update-registry.js
@@ -333,11 +343,13 @@ jobs:
         run: node automation/src/cli.js build-status --issue-number "${{ inputs.issue_number }}" --expected-sha "${{ needs.collect.outputs.issue_body_sha }}" --state review --pr-url "${{ steps.pull_request.outputs.pull-request-url }}"
 
   blocked:
-    needs: [collect, validate_1, validate_2]
+    needs: [collect, agent_1, validate_1, agent_2, validate_2]
     if: >-
-      always() && inputs.mode != 'shadow' && needs.collect.outputs.ready == 'true' &&
+      !cancelled() && inputs.mode != 'shadow' && needs.collect.result == 'success' && needs.collect.outputs.ready == 'true' &&
       needs.validate_1.outputs.valid != 'true' && needs.validate_2.outputs.valid != 'true'
     runs-on: ubuntu-latest
+    env:
+      LAST_ATTEMPT: ${{ needs.agent_2.result == 'skipped' && '1' || '2' }}
     permissions:
       contents: read
       issues: write
@@ -351,34 +363,34 @@ jobs:
           node-version: 24
       - run: npm ci --prefix automation --omit=dev --ignore-scripts
       - uses: actions/download-artifact@v8
-        if: needs.validate_2.result == 'success'
+        id: validation_feedback
         continue-on-error: true
         with:
-          name: profile-validation-${{ inputs.issue_number }}-${{ inputs.issue_body_sha }}-2
-          path: automation/.work/blocked
-      - uses: actions/download-artifact@v8
-        if: needs.validate_2.result != 'success'
-        continue-on-error: true
-        with:
-          name: profile-validation-${{ inputs.issue_number }}-${{ inputs.issue_body_sha }}-1
+          name: profile-validation-${{ inputs.issue_number }}-${{ inputs.issue_body_sha }}-${{ env.LAST_ATTEMPT }}
           path: automation/.work/blocked
       - name: Report the validation evidence failure
-        if: hashFiles('automation/.work/blocked/message.md') != ''
+        if: steps.validation_feedback.outcome == 'success' && hashFiles('automation/.work/blocked/message.md') != ''
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: node automation/src/cli.js build-status --issue-number "${{ inputs.issue_number }}" --expected-sha "${{ inputs.issue_body_sha }}" --state blocked --message automation/.work/blocked/message.md
       - name: Report a pipeline failure before validation evidence was produced
-        if: hashFiles('automation/.work/blocked/message.md') == ''
+        if: steps.validation_feedback.outcome != 'success' || hashFiles('automation/.work/blocked/message.md') == ''
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-        run: node automation/src/cli.js build-status --issue-number "${{ inputs.issue_number }}" --expected-sha "${{ inputs.issue_body_sha }}" --state blocked --reason "The Agent or candidate validation job failed before producing a validation report. Inspect the failed job; no PR was created."
+          AGENT_RESULT: ${{ needs.agent_2.result == 'skipped' && needs.agent_1.result || needs.agent_2.result }}
+          VALIDATION_RESULT: ${{ needs.agent_2.result == 'skipped' && needs.validate_1.result || needs.validate_2.result }}
+        run: >-
+          node automation/src/cli.js build-status --issue-number "${{ inputs.issue_number }}" --expected-sha "${{ inputs.issue_body_sha }}"
+          --state blocked --reason "Attempt $LAST_ATTEMPT/2 has no usable validation message. Agent job ($AGENT_RESULT), validation job ($VALIDATION_RESULT). Inspect these jobs before retrying."
       - run: exit 1
 
   source_blocked:
     needs: collect
-    if: inputs.mode != 'shadow' && needs.collect.outputs.ready != 'true'
+    if: >-
+      !cancelled() && inputs.mode != 'shadow' && needs.collect.result != 'skipped' &&
+      (needs.collect.result == 'failure' || needs.collect.outputs.ready != 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -395,7 +407,14 @@ jobs:
       - env:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-        run: node automation/src/cli.js build-status --issue-number "${{ inputs.issue_number }}" --expected-sha "${{ inputs.issue_body_sha }}" --state blocked --reason "Source collection or Issue SHA verification failed. No model key was exposed and no PR was created; inspect the collect job for the bounded error code."
+          SOURCE_FAILURE_MESSAGE: ${{ needs.collect.outputs.failure_message }}
+          SOURCE_READY: ${{ needs.collect.outputs.ready }}
+        run: |
+          if [[ "$SOURCE_READY" == 'true' && -z "$SOURCE_FAILURE_MESSAGE" ]]; then
+            SOURCE_FAILURE_MESSAGE="Source collection returned ready, but the collect job failed afterward. Inspect the source artifact upload before retrying."
+          fi
+          node automation/src/cli.js build-status --issue-number "${{ inputs.issue_number }}" --expected-sha "${{ inputs.issue_body_sha }}" \
+          --state blocked --reason "${SOURCE_FAILURE_MESSAGE:-Source collection stopped before producing a diagnostic. Inspect the collect job and retry the current Issue revision.}"
       - run: exit 1
 
   publish_failed:
@@ -417,7 +436,10 @@ jobs:
       - env:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-        run: node automation/src/cli.js build-status --issue-number "${{ inputs.issue_number }}" --expected-sha "${{ needs.collect.outputs.issue_body_sha }}" --state blocked --reason "The candidate passed generation checks, but the fresh publication check or Draft PR update failed. No merge occurred; inspect the publish job."
+          PUBLICATION_FAILURE_MESSAGE: ${{ needs.publish.outputs.failure_message }}
+        run: >-
+          node automation/src/cli.js build-status --issue-number "${{ inputs.issue_number }}" --expected-sha "${{ needs.collect.outputs.issue_body_sha }}"
+          --state blocked --reason "${PUBLICATION_FAILURE_MESSAGE:-The candidate passed generation checks. Inspect the failed publish step for the Draft PR or publication error.}"
 
   shadow_result:
     needs: [collect, validate_1, validate_2]

@@ -104,9 +104,25 @@ the Issue form field allowlist, removes contact fields and HTML comments,
 downloads bounded HTTPS sources with DNS pinning and private-address rejection,
 and stores source artifacts for one day. HTML extraction preserves block and
 table-cell boundaries. PDF extraction reconstructs rows from text-item
-coordinates and adds stable `--- Page N ---` markers. OCR eligibility still
-uses compact non-marker text, and PII scrubbing still runs before the 120,000
-character source limit.
+coordinates and adds physical `--- Page N ---` markers. Within the 120,000
+character budget it keeps whole pages, prioritizing existing page references,
+likely protocol tables and their neighbors. Column headers, encoded data rows
+and requested field names help locate tables without a page reference.
+`officialDocument.pdfSelection` lists candidate pages and pages omitted from
+the first read in `official-document.txt`. New PDF bundles retain all
+extractable, scrubbed page text in physical order. The prepared request names
+its archive in `officialDocument.fullTextPath`. When the first read lacks
+evidence, the Agent can use `node automation/src/pdf-lookup.js search "field words"`
+and `node automation/src/pdf-lookup.js read PAGE` to verify the original rows,
+units and footnotes. Both commands support pagination. Legacy bundles keep
+their original first-read-only evidence. For newly collected PDFs, the Agent
+can cite physical pages and content-line ranges in its evidence matrix. Clean
+validation copies the cited rows from the collected archive into the PR
+evidence table. Literal quotations must occur contiguously on the cited page
+after Unicode NFC and whitespace normalization. This check runs locally on
+the runner. It verifies the quotation; interpreting the cited column still
+requires the field and mode evidence. The PDF size check for extractable
+text excludes page markers.
 
 The Agent receives prepared files under `.profile-agent/input`. Official
 documents and decoders are high-priority but untrusted protocol data. The
@@ -138,9 +154,13 @@ Expected/actual snapshots are bounded diagnostic context, expose
 difference. Attempt 2 must still inspect any legacy errors not represented in
 `repair.failures`.
 
-Validation artifacts include `message.md` only for invalid candidates. A clean
-report omits the file, so successful artifacts cannot contain a stale
-`Profile Automation stopped` message.
+When a build stops, its Issue comment shows the collection error, evidence
+blocker, Agent capture reason, or primary validation failure and the next
+action. Validation feedback includes the attempt, available source context,
+and the first reported difference. The workflow reads `message.md` from the
+last attempted validation. If that feedback is unavailable, the comment gives
+the job outcomes for that attempt. Successful validation clears `message.md`,
+and publication updates the same Issue comment with the Draft PR link.
 
 An authorized non-empty `Request changes` review can revise the same Draft PR.
 Automatic review repair is limited to three cycles; later repairs require

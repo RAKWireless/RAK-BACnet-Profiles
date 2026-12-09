@@ -60,7 +60,21 @@
             "properties": {
               "fPort": { "type": ["integer", "null"], "minimum": 1, "maximum": 254 },
               "explicitFPort": { "type": "boolean" },
-              "hex": { "type": "string", "pattern": "^(?:[0-9A-F]{2})+$" }
+              "hex": { "type": "string", "pattern": "^(?:[0-9A-F]{2})+$" },
+              "measuredFields": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["name", "value"],
+                  "properties": {
+                    "name": { "type": "string", "minLength": 1 },
+                    "value": { "type": "number" },
+                    "unit": { "type": "string", "minLength": 1 }
+                  }
+                }
+              }
             }
           }
         },
@@ -81,6 +95,17 @@
           "required": ["preparedPath", "url", "type", "pages", "sha256"],
           "properties": {
             "preparedPath": { "type": "string", "const": ".profile-agent/input/official-document.txt" },
+            "pdfCitationVersion": { "type": "integer", "const": 1 },
+            "fullTextPath": { "type": "string", "const": ".profile-agent/input/official-document-pages.json" },
+            "pdfSelection": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["tableCandidates", "omittedPages"],
+              "properties": {
+                "tableCandidates": { "type": "array", "description": "Physical pages with protocol table signals. Read the candidate in the first read or the full PDF text before citing it.", "items": { "type": "integer", "minimum": 1 } },
+                "omittedPages": { "type": "array", "description": "Physical pages omitted from the first read. When fullTextPath is present, search the archive for their readable text.", "items": { "type": "integer", "minimum": 1 } }
+              }
+            },
             "url": { "type": "string" },
             "type": { "type": "string", "enum": ["pdf", "html", "text"] },
             "pages": { "type": ["integer", "null"], "minimum": 1 },
@@ -127,6 +152,7 @@
             "sha256": { "type": ["string", "null"] }
           }
         },
+        "reviewedMapping": { "type": "object", "required": ["pullRequest", "mergeCommit", "sourceSha256", "rows"] },
         "fallback": {
           "type": "object",
           "additionalProperties": false,

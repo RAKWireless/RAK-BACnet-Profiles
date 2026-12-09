@@ -171,6 +171,9 @@ function sourceMetadata(source) {
   if (!source) return null;
   return {
     preparedPath: '.profile-agent/input/official-document.txt',
+    ...(source.pdfCitationVersion ? { pdfCitationVersion: source.pdfCitationVersion } : {}),
+    ...(source.pdfPageTexts ? { fullTextPath: '.profile-agent/input/official-document-pages.json' } : {}),
+    ...(source.pdfSelection ? { pdfSelection: source.pdfSelection } : {}),
     url: source.url,
     type: source.type,
     pages: source.pages || null,
@@ -217,14 +220,19 @@ function prepareAgentInput(bundlePath, outputDirectory, options = {}) {
   const output = path.resolve(outputDirectory);
   fs.mkdirSync(output, { recursive: true });
   const officialDocumentPath = path.join(output, 'official-document.txt');
+  const fullTextPath = path.join(output, 'official-document-pages.json');
   const decoderPath = path.join(output, 'decoder.txt');
   fs.rmSync(officialDocumentPath, { force: true });
+  fs.rmSync(fullTextPath, { force: true });
   fs.rmSync(decoderPath, { force: true });
 
-  const examples = (intake.uplinkExamples || []).map(({ fPort, explicitFPort, hex }) => ({
+  const examples = (intake.uplinkExamples || []).map(({ fPort, explicitFPort, hex, measuredFields }) => ({
     fPort: Number.isInteger(fPort) ? fPort : null,
     explicitFPort: Boolean(explicitFPort),
-    hex
+    hex,
+    ...(measuredFields?.length ? {
+      measuredFields: measuredFields.map(({ name, value, unit }) => unit === undefined ? { name, value } : { name, value, unit })
+    } : {})
   }));
   const downlinkExamples = (intake.downlinkExamples || []).map(example => ({
     command: example.command || null,
@@ -263,6 +271,7 @@ function prepareAgentInput(bundlePath, outputDirectory, options = {}) {
     },
     evidence: {
       officialDocument: sourceMetadata(bundle.source),
+      ...(bundle.reviewedMapping && { reviewedMapping: bundle.reviewedMapping }),
       officialDocumentAttempt: officialAttemptMetadata(bundle.officialDocumentAttempt),
       decoder: decoderMetadata(bundle.decoder),
       fallback: bundle.sourceFallback,
@@ -282,7 +291,8 @@ function prepareAgentInput(bundlePath, outputDirectory, options = {}) {
   };
   validateAgentRequest(request);
   writeJson(path.join(output, 'request.json'), request);
-  if (bundle.source && bundle.source.text) writeText(officialDocumentPath, scrubPII(bundle.source.text));
+  if (bundle.source) writeText(officialDocumentPath, scrubPII(bundle.source.text));
+  if (bundle.source?.pdfPageTexts) writeJson(fullTextPath, bundle.source.pdfPageTexts.map(page => scrubPII(page)));
   if (bundle.decoder && bundle.decoder.text) writeText(decoderPath, scrubPII(bundle.decoder.text));
   return request;
 }

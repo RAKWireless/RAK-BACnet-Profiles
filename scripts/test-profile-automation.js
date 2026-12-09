@@ -1156,7 +1156,7 @@ async function testStructuredSourceExtraction() {
   const pageOne = await renderPdfPage({
     pageNumber: 1,
     getTextContent: async options => {
-      assert.deepEqual(options, { normalizeWhitespace: false, disableCombineTextItems: false });
+      assert.strictEqual(options, undefined);
       return { items };
     }
   });
@@ -1251,6 +1251,9 @@ function testStructuredRepairDiagnostics() {
     assert.deepEqual(ALLOWED_CHECK_PATHS, [
       'identity',
       'fixtureContract',
+      'pdfCitations',
+      'documentedSettingUnits',
+      'reviewedMapping',
       'issueCoverage',
       'requestedMapping',
       'candidateStrict.checks.yaml',
@@ -1511,7 +1514,7 @@ function testMetadataAndShadowEvaluation() {
   assert.equal(undersizedRollout.valid, false);
   assert.equal(undersizedRollout.sampleSizeSufficient, false);
 
-  assert.equal(failureMarkdown({}, {
+  const legacyFeedback = failureMarkdown({}, {
     checks: {
       fixtureContract: {
         valid: false,
@@ -1520,7 +1523,10 @@ function testMetadataAndShadowEvaluation() {
         failures: [{ code: 'VALIDATION_ERROR', checkPath: 'fixtureContract', message: 'ignored by legacy comment' }]
       }
     }
-  }, 1), '## Profile Automation stopped\n\nAttempt: 1/2\n\n- fixtureContract: legacy contract error\n');
+  }, 1);
+  assert(legacyFeedback.startsWith('## Profile Automation stopped\n\nAttempt: 1/2\n'));
+  assert(legacyFeedback.includes('fixtureContract: legacy contract error'));
+  assert(!legacyFeedback.includes('ignored by legacy comment'));
 
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-validation-message-'));
   try {
